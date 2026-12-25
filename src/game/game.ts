@@ -8,6 +8,7 @@ import { Sound } from "./audio";
 import { envById, type Env, type EnvId, SUN_VEC } from "./env";
 import { setSeed, getSeed, corridorSite, roadX, roadH, heightAt, newSmp, sample, SITE } from "./gen";
 import type { Uniforms } from "./glsl";
+import { makeTreeProtos, bakeTreeImpostors, type TreeProto } from "./treegen";
 
 export type Phase = "loading" | "menu" | "fly" | "pause" | "error";
 export type QId = "auto" | "low" | "medium" | "high" | "ultra";
@@ -85,11 +86,11 @@ export class Game {
     setSeed(seed);
     this.A = await loadAssets(this.r, this.q.tex, (p) => onP(p * 0.8, "Загружаю фотосканы"));
     const A = this.A, U = this.U;
-    U.uMC.value = A.matC; U.uMN.value = A.matN; U.uOC.value = A.objC; U.uON.value = A.objN; U.uTC.value = A.treeC; U.uTN.value = A.treeN;
+    U.uMC.value = A.matC; U.uMN.value = A.matN; U.uOC.value = A.objC; U.uON.value = A.objN;
     U.uCC.value = A.cardC; U.uCN.value = A.cardN; U.uPC.value = A.plC; U.uPN.value = A.plN; U.uFC.value = A.fern; U.uNoise.value = A.noise;
     this.sh = new Shadows(this.r, U, this.q.sh);
     this.pipe = new Pipeline(this.r, U, this.q, A.water);
-    this.world = new World(U, A, this.q);
+    this.world = new World(U, A, this.q, this.buildTrees(A));
     this.world.pool.init(seed);
     await this.setEnv(this.env.id);
     this.drone = new Drone(this.world);
@@ -119,6 +120,30 @@ export class Game {
     this.go("menu");
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.loop);
+  }
+
+  /**
+   * Procedural conifers for the near LOD; the far impostor atlas is baked from the same meshes,
+   * so silhouettes match across the crossfade. Falls back to the baked pack if the bake fails.
+   */
+  private buildTrees(A: Assets): TreeProto[] {
+    const U = this.U;
+    try {
+      const procedural = makeTreeProtos(A.meta.cards);
+      const baked = bakeTreeImpostors(this.r, procedural, A.cardC, A.objC);
+      if (baked) {
+        U.uTC.value = baked.color;
+        U.uTN.value = baked.normal;
+        A.treeC.dispose(); A.treeN.dispose();
+        return procedural;
+      }
+      console.warn("Tree impostor bake failed validation, using baked trees");
+    } catch (e) {
+      console.warn("Procedural trees unavailable, using baked trees", e);
+    }
+    U.uTC.value = A.treeC;
+    U.uTN.value = A.treeN;
+    return A.meta.trees.map((t) => ({ name: t.name, geo: A.geo(t.name), R: t.R, Rb: t.Rb, y0: t.y0, y1: t.y1 }));
   }
 
   /** Start on a road, a few hundred metres before the first ruin beside it */

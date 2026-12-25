@@ -853,11 +853,11 @@ export function midTile(tx: number, tz: number): Float32Array {
     const sc = b < 0.6 ? 0.22 + b * 0.7 : b < 0.94 ? 0.7 + (b - 0.6) * 2.4 : 1.9 + (b - 0.94) * 26;
     put(k, x, z, sc, sc * 0.32, 0.9, y);
   }
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) { // fallen trunks and stumps: more natural forest-floor debris
     const x = X0 + R() * MID_TILE, z = Z0 + R() * MID_TILE, a = R(), y = R() * 6.28, s = R();
     sample(x, z, o);
     if (o.f < 0.3 || o.h < 1.2 || o.dirt > 0.15 || o.pad > 0.2 || a > o.f * 0.85) continue;
-    if (i < 4) put(K_LOG, x, z, 0.85 + s * 0.9, 0.04, 1, y);
+    if (i < 6) put(K_LOG, x, z, 0.85 + s * 0.9, 0.04, 1, y);
     else put(K_STUMP, x, z, 0.8 + s * 0.5, 0.06, 0.8, y);
   }
   const ri = Math.round((X0 + MID_TILE / 2) / ROAD_STEP);

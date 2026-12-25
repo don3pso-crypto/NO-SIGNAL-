@@ -4,6 +4,7 @@ import TileWorker from "./worker?worker&inline";
 import type { Assets } from "./assets";
 import { makeMaterials, type Mats, type Uniforms } from "./glsl";
 import type { Quality } from "./post";
+import type { TreeProto } from "./treegen";
 import { buildPylon, buildPole, POLE_INS, PYLON_H, WIRE_PTS, BR_TILE, type Coll, type Mesh as RawMesh } from "./build";
 import {
   getSeed, heightAt, natural, newSmp, site, villageSlot, stationSlot, railX, RAIL_OFFSET, RAIL_STEP, RAIL_TILE, roadX, roadH, plLine, plNear, plPos, plU, plV, PL_SPAN, PL_YAW, railH as railHeight,
@@ -109,13 +110,13 @@ export class World {
   cx = 0; cy = 0; cz = 0; lx = 1e9; lz = 1e9; ly = 0; nx = 1e9; nz = 1e9; dirtyT = true; dirtyO = true; gen = 0;
   GR: number; ready = 0;
 
-  constructor(public U: Uniforms, public A: Assets, public q: Quality) {
+  constructor(public U: Uniforms, public A: Assets, public q: Quality, protos: TreeProto[]) {
     this.mats = makeMaterials(U);
     this.pool = new Pool(Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 2)));
     this.GR = q.grass < 0.6 ? 42 : q.grass < 1 ? 50 : 60;
     U.uGR.value = this.GR;
     U.uNear.value.set(q.near * 0.78, q.near);
-    U.uTI.value = A.meta.trees.map((t) => new THREE.Vector4(t.R, t.y1 - t.y0, (t.y0 + t.y1) / 2, t.Rb));
+    U.uTI.value = protos.map((t) => new THREE.Vector4(t.R, t.y1 - t.y0, (t.y0 + t.y1) / 2, t.Rb));
     U.uPU.value = A.meta.plants.map((p) => new THREE.Vector4(...(p.uv as [number, number, number, number])));
     U.uPS.value = A.meta.plants.map((p) => new THREE.Vector2(p.W, p.H));
     // shared terrain topology
@@ -133,7 +134,7 @@ export class World {
     this.tuft.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tp), 3));
     this.tuft.setAttribute("aD", new THREE.BufferAttribute(new Float32Array(td), 3));
     this.tuft.setIndex(ti);
-    A.meta.trees.forEach((t) => this.nearT.push(new Batch(A.geo(t.name), this.mats.tree(t.R, t.y1), this.scene)));
+    protos.forEach((t) => this.nearT.push(new Batch(t.geo, this.mats.tree(t.R, t.y1), this.scene)));
     const om = this.mats.obj(235);
     OBJ_NAMES.forEach((o, i) => {
       const L = i < 13 ? [o + "_l0", o + "_l1"] : [o];

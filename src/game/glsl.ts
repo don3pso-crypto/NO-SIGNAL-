@@ -224,7 +224,7 @@ uniform vec4 uTI[8];`;
 const IMP_V = (sh: boolean) => /* glsl */ `${VS}
 precision highp float;uniform vec3 uCam,uSunDir;uniform vec2 uNear;uniform float uTime,uFarKeep;uniform vec4 uWind;
 in vec3 position; in vec4 iA,iB; ${IMP_FN}
-out vec2 vA,vB,vC; flat out vec4 vF,vG; out vec4 vP; flat out vec4 vI; flat out vec3 vW; out vec3 vL; out float vH; out vec3 vCC;
+out vec2 vA,vB,vC; flat out vec4 vF,vG; flat out float vTY; out vec4 vP; flat out vec4 vI; flat out vec3 vW; out vec3 vL; out float vH; out vec3 vCC;
 void main(){
  int ty=int(iB.y+.5);vec4 T=uTI[ty];float R=T.x,H=T.y,sc=iA.w;vec3 base=(modelMatrix*vec4(iA.xyz,1.)).xyz;vec3 ce=base+vec3(0.,T.z*sc,0.);
  float cs=cos(iB.x),sn=sin(iB.x);vec3 cv=uCam-ce;float dist=length(cv);
@@ -233,7 +233,7 @@ void main(){
  vec3 r=normalize(vec3(Vd.z,0.,-Vd.x)),u=cross(Vd,r);float h=H*sqrt(max(0.,1.-Vd.y*Vd.y))+2.*R*Vd.y;
  vec3 q=r*position.x*R+u*position.y*h*.5;
  vec2 g=clamp(hE(Vd)*.5+.5,0.,1.)*7.;vec2 b=min(floor(g),6.),f=g-b;vec2 sB=f.x>f.y?vec2(1.,0.):vec2(0.,1.);
- vW=vec3(1.-max(f.x,f.y),abs(f.x-f.y),min(f.x,f.y));vF=vec4(b,b+sB);vG=vec4(b+1.,float(ty),0.);
+ vW=vec3(1.-max(f.x,f.y),abs(f.x-f.y),min(f.x,f.y));vF=vec4(b,b+sB);vG=vec4(b+1.,0.,0.);vTY=float(ty);
  vec3 cl=${sh ? "Vd*200." : "L*dist/sc"};vec3 dr=q-cl;
  vec2 uv[3];for(int i=0;i<3;i++){vec2 fr=i==0?b:(i==1?b+sB:b+1.);vec3 d=hD(fr/7.*2.-1.);vec3 ri=normalize(vec3(d.z,0.,-d.x)),ui=cross(d,ri);float hi=H*sqrt(max(0.,1.-d.y*d.y))+2.*R*d.y;
   float t=-dot(cl,d)/dot(dr,d);vec3 X=cl+dr*t;uv[i]=vec2(.5+dot(X,ri)/(2.*R),.5-dot(X,ui)/hi);}
@@ -246,8 +246,8 @@ void main(){
  gl_Position=kill?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(wp,1.);
 }`;
 const IMP_S = /* glsl */ `
-uniform sampler2DArray uTC,uTN; in vec2 vA,vB,vC; flat in vec4 vF,vG; in vec4 vP; flat in vec4 vI; flat in vec3 vW; in vec3 vL; in float vH; in vec3 vCC;
-vec4 fr(vec2 uv,vec2 f){vec2 c=clamp(uv,.004,.996);vec4 t=texture(uTC,vec3((f+c)*.125,vG.z));t.a*=step(abs(uv.x-.5),.5)*step(abs(uv.y-.5),.5);return t;}
+uniform sampler2DArray uTC,uTN; in vec2 vA,vB,vC; flat in vec4 vF,vG; flat in float vTY; in vec4 vP; flat in vec4 vI; flat in vec3 vW; in vec3 vL; in float vH; in vec3 vCC;
+vec4 fr(vec2 uv,vec2 f){vec2 c=clamp(uv,.004,.996);vec4 t=texture(uTC,vec3((f+c)*.125,vTY));t.a*=step(abs(uv.x-.5),.5)*step(abs(uv.y-.5),.5);return t;}
 `;
 const IMP_F = /* glsl */ `${COMMON}${IMP_S} uniform vec2 uNear; out vec4 o;
 void main(){
@@ -260,14 +260,14 @@ void main(){
  if(A<.3)discard;
  vec3 al=toLin((a.rgb*a.a*vW.x+b.rgb*b.a*vW.y+c.rgb*c.a*vW.z)/max(a.a*vW.x+b.a*vW.y+c.a*vW.z,1e-3));
  vec2 bu,bf;if(vW.x>vW.y&&vW.x>vW.z){bu=vA;bf=vF.xy;}else if(vW.y>vW.z){bu=vB;bf=vF.zw;}else{bu=vC;bf=vG.xy;}
- vec4 nd=texture(uTN,vec3((bf+clamp(bu,.01,.99))*.125,vG.z));vec3 n=nd.xyz*2.-1.;
+ vec4 nd=texture(uTN,vec3((bf+clamp(bu,.01,.99))*.125,vTY));vec3 n=nd.xyz*2.-1.;
  n=normalize(vec3(vL.x*n.x+vL.y*n.z,n.y,-vL.y*n.x+vL.x*n.z));
  vec3 V=normalize(uCam-vP.xyz);
  // True 3D crown sphere normal relative to tree crown centre
  vec3 off = (vP.xyz - vCC); off.y *= 1.35;
  vec3 sph = normalize(off + normalize(V)*1.6 + vec3(0., 1.2, 0.));
  n = normalize(mix(normalize(n+vec3(1e-4)), sph, .55));
-  al*=mix(vec3(.35,.45,.31),vec3(.53,.59,.41),vI.x);
+  al*=mix(vec3(.52,.60,.44),vec3(.68,.72,.52),vI.x);
   float fa = mix(.3, 1., smoothstep(.06,.85,vH)) * (.7+.3*A);
   vec3 cnW=normalize(normalize(vP.xyz-vCC)+vec3(0.,.5,0.));
   float cSun=sat(dot(cnW,uSunDir)*1.2+.28);
@@ -413,7 +413,8 @@ void main(){
  vec3 N=normalize(vec3(0.,.78,0.) + vT*(vCard.x*2.-1.)*.6 + sideDir*.22);
   vec4 n1=texture(uNoise, vP.xz/85.);
   vec3 ground=toLin(texture(uMC, vec3(vP.xz*.55, 2.)).rgb)*vec3(.46,.58,.28);
-  vec3 blade=toLin(t.rgb)*vec3(1.08,1.12,.97);
+  // Dead straw and sun-bleached tufts break up the uniform green carpet (per-tuft random vC.y)
+  vec3 blade=toLin(t.rgb)*mix(vec3(1.08,1.12,.97),vec3(1.2,1.0,.6),smoothstep(.6,.95,vC.y));
   vec3 a=mix(ground, blade, .78)*mix(vec3(.9,.95,.8), vec3(1.02,.99,.84), sat(n1.b*.6+vC.y*.3-.12));
   float rootAO=mix(.68, 1.0, smoothstep(0.,.8,h));
   float sh=shadowAt(vP, vec3(0.,1.,0.), ign(gl_FragCoord.xy)*.3, 4);
