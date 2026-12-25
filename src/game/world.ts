@@ -6,7 +6,7 @@ import { makeMaterials, type Mats, type Uniforms } from "./glsl";
 import type { Quality } from "./post";
 import { buildPylon, buildPole, POLE_INS, PYLON_H, WIRE_PTS, BR_TILE, type Coll, type Mesh as RawMesh } from "./build";
 import {
-  getSeed, heightAt, natural, newSmp, site, roadX, roadH, plLine, plNear, plPos, plU, plV, PL_SPAN, PL_YAW,
+  getSeed, heightAt, natural, newSmp, site, villageSlot, stationSlot, railX, RAIL_OFFSET, RAIL_STEP, RAIL_TILE, roadX, roadH, plLine, plNear, plPos, plU, plV, PL_SPAN, PL_YAW, railH as railHeight,
   TREE_TILE, MID_TILE, NEAR_TILE, SITE, ROAD_STEP, K_FERN, POLE_STEP, poleAt,
 } from "./gen";
 
@@ -101,7 +101,7 @@ export class World {
   mats: Mats; pool: Pool;
   nodes = new Map<string, Node>(); shown = new Set<Node>();
   trees = new Map<string, Tile>(); mids = new Map<string, Tile>(); nears = new Map<string, Tile>();
-  sites = new Map<string, Built>(); bridges = new Map<string, Built>();
+  sites = new Map<string, Built>(); bridges = new Map<string, Built>(); extra = new Map<string, Built>();
   spans = new Map<string, THREE.Mesh>();
   idx: THREE.BufferAttribute; quad: THREE.BufferGeometry; tuft: THREE.BufferGeometry;
   nearT: Batch[] = []; objs: Batch[][] = []; ferns: Batch[] = []; pyl: Batch; poles: Batch;
@@ -168,7 +168,7 @@ export class World {
   restart() {
     this.gen++;
     const kill = (t: { mesh?: THREE.Mesh; sh?: THREE.Mesh }) => this.drop(t);
-    for (const m of [this.nodes, this.trees, this.mids, this.nears, this.sites, this.bridges]) { m.forEach(kill); m.clear(); }
+    for (const m of [this.nodes, this.trees, this.mids, this.nears, this.sites, this.bridges, this.extra]) { m.forEach(kill); m.clear(); }
     this.spans.forEach((m) => { this.scene.remove(m); m.geometry.dispose(); });
     this.spans.clear();
     this.shown.clear();
@@ -304,7 +304,7 @@ export class World {
     const add = (map: Map<string, Built>, k: string, t: string, p: number, q: number, x: number, y: number, z: number, yaw: number) => {
       const bl: Built = { x, z, st: 1, coll: [] };
       map.set(k, bl);
-      this.job(t, p, q, 0, x, z, 0.62, () => { const o = map.get(k) === bl && Math.hypot(x - this.cx, z - this.cz) < R * 1.25; if (!o && map.get(k) === bl) map.delete(k); return o; }, (m) => {
+      this.job(t, p, q, 0, x, z, 0.62, () => { const o = map.get(k) === bl && Math.hypot(x - this.cx, z - this.cz) < (map === this.extra ? 3100 : R * 1.25); if (!o && map.get(k) === bl) map.delete(k); return o; }, (m) => {
         if (map.get(k) !== bl) return;
         bl.st = 2;
         if (m.none) return;
@@ -315,21 +315,27 @@ export class World {
         bl.mesh.rotation.y = yaw;
         bl.sh = new THREE.Mesh(g, this.mats.depth);
         bl.sh.rotation.y = yaw;
-        const X = m.ox !== undefined ? (m.ox as number) : x, Z = m.ox !== undefined ? q * BR_TILE : z;
-        this.place(bl.mesh, X, y, Z);
-        this.place(bl.sh, X, y, Z);
+        const X = m.ox !== undefined ? (m.ox as number) : (m.x !== undefined ? (m.x as number) : x);
+        const Z = m.ox !== undefined ? q * BR_TILE : (m.z !== undefined ? (m.z as number) : z);
+        const Y = m.y !== undefined && (t === "RT") ? (m.y as number) : y;
+        this.place(bl.mesh, X, Y, Z);
+        this.place(bl.sh, X, Y, Z);
+        bl.mesh.rotation.y = t === "RT" || t === "RS" ? 0 : yaw;
+        bl.sh.rotation.y = bl.mesh.rotation.y;
         this.scene.add(bl.mesh);
         this.shScene.add(bl.sh);
         bl.coll = m.coll as Coll[];
       });
     };
-    for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) {
-      const k = key(a + i, b + j);
+    const ri0 = Math.round(this.cx / ROAD_STEP), jz0 = Math.floor(this.cz / S), jn = Math.ceil((R * 1.2) / S);
+    for (let ri = ri0 - 2; ri <= ri0 + 2; ri++) for (let j = jz0 - jn; j <= jz0 + jn; j++) {
+      const k = "C" + key(ri, j);
       if (this.sites.has(k)) continue;
-      const s = site(a + i, b + j);
-      if (!s) { this.sites.set(k, { x: (a + i + 0.5) * S, z: (b + j + 0.5) * S, st: 2, coll: [] }); continue; }
-      if (Math.hypot(s.x - this.cx, s.z - this.cz) < R) add(this.sites, k, "S", a + i, b + j, s.x, s.y, s.z, s.yaw);
+      const s = site(ri, j);
+      if (!s) continue;
+      if (Math.hypot(s.x - this.cx, s.z - this.cz) < R) add(this.sites, k, "S", ri, j, s.x, s.y, s.z, s.yaw);
     }
+    void a; void b; void n;
     const r0 = Math.round(this.cx / ROAD_STEP), t0 = Math.floor(this.cz / BR_TILE), tn = Math.ceil(1300 / BR_TILE);
     for (let i = r0 - 1; i <= r0 + 1; i++) for (let t = t0 - tn; t <= t0 + tn; t++) {
       const k = key(i, t);
@@ -337,7 +343,42 @@ export class World {
       const z = (t + 0.5) * BR_TILE, x = roadX(i, z);
       if (Math.hypot(x - this.cx, z - this.cz) < 1300) add(this.bridges, k, "B", i, t, x, 0, z, 0);
     }
-    for (const m of [this.sites, this.bridges]) for (const [k, t] of m) if (t.st === 2 && Math.hypot(t.x - this.cx, t.z - this.cz) > R * 1.3) { this.drop(t); m.delete(k); }
+    // Abandoned villages streaming around drone (up to ~2.2 km away)
+    const VR = 2250;
+    const vd0 = Math.round(this.cx / ROAD_STEP - 0.5), vj0 = Math.floor((this.cz - VR - 400) / 2150), vj1 = Math.ceil((this.cz + VR + 400) / 2150);
+    for (let vd = vd0 - 2; vd <= vd0 + 2; vd++) for (let vj = vj0; vj <= vj1; vj++) {
+      const vk = "V" + vd + "," + vj;
+      if (this.extra.has(vk)) continue;
+      const v = villageSlot(vd, vj);
+      if (!v) continue;
+      if (Math.hypot(v.x - this.cx, v.z - this.cz) < VR + v.innerR) add(this.extra, vk, "V", vd, vj, v.x, v.y, v.z, v.yaw);
+    }
+    // Railway track tiles along nearby rail corridors (up to ~1.8 km)
+    const RR = 1750, rkm = Math.round((this.cx - RAIL_OFFSET) / RAIL_STEP);
+    for (let rk = rkm - 1; rk <= rkm + 1; rk++) {
+      // Only stream rail line if railX(rk) passes within ~2100 m of camera X
+      if (Math.abs(railX(rk, this.cz) - this.cx) > 2600) continue;
+      const t0 = Math.floor((this.cz - RR - 100) / RAIL_TILE), t1 = Math.ceil((this.cz + RR + 100) / RAIL_TILE);
+      for (let rt = t0; rt <= t1; rt++) {
+        const rkKey = "RT" + rk + "," + rt;
+        if (this.extra.has(rkKey)) continue;
+        const zc = (rt + 0.5) * RAIL_TILE, rx = railX(rk, zc);
+        if (Math.hypot(rx - this.cx, zc - this.cz) < RR + 120) add(this.extra, rkKey, "RT", rk, rt, rx, railHeight(rk, zc), zc, 0);
+      }
+    }
+    // Railway stations streaming (up to ~2.4 km so large trains emerge smoothly from mist)
+    const SR = 2350, sk0 = Math.round((this.cx - RAIL_OFFSET) / RAIL_STEP), sj0 = Math.floor((this.cz - SR - 300) / 5400), sj1 = Math.ceil((this.cz + SR + 300) / 5400);
+    for (let sk = sk0 - 1; sk <= sk0 + 1; sk++) for (let sj = sj0; sj <= sj1; sj++) {
+      const stKey = "RS" + sk + "," + sj;
+      if (this.extra.has(stKey)) continue;
+      const st = stationSlot(sk, sj);
+      if (!st) continue;
+      if (Math.hypot(st.x - this.cx, st.z - this.cz) < SR) add(this.extra, stKey, "RS", sk, sj, st.x, st.y, st.z, st.yaw);
+    }
+    for (const m of [this.sites, this.bridges, this.extra]) for (const [k, t] of m) {
+      const keepR = (k.startsWith("V")) ? VR * 1.28 + 250 : k.startsWith("RT") ? RR * 1.35 + 160 : k.startsWith("RS") ? SR * 1.25 + 150 : R * 1.3;
+      if (t.st === 2 && Math.hypot(t.x - this.cx, t.z - this.cz) > keepR) { this.drop(t); m.delete(k); }
+    }
     this.lines();
   }
   wire(pts: [number, number, number][][], x0: number, z0: number) {

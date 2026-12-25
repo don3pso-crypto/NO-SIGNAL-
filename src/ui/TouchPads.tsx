@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { Game } from "../game/game";
 
 /** Два сенсорных стика для телефонов и планшетов */
-export default function TouchPads({ gRef, onPause }: { gRef: React.RefObject<Game | null>; onPause: () => void }) {
+export default function TouchPads({ gRef, onPause, onPhoto }: { gRef: React.RefObject<Game | null>; onPause: () => void; onPhoto?: () => void }) {
   const [l, setL] = useState<{ x: number; y: number } | null>(null);
   const [r, setR] = useState<{ x: number; y: number } | null>(null);
   const ids = useRef<{ l?: number; r?: number }>({});
@@ -41,6 +41,15 @@ export default function TouchPads({ gRef, onPause }: { gRef: React.RefObject<Gam
     <div className="pointer-events-none fixed inset-0 z-30">
       {pad("l")}
       {pad("r")}
+      {onPhoto && (
+        <button
+          onClick={onPhoto}
+          className="pointer-events-auto absolute right-28 top-24 mono text-[11px] px-3.5 py-2 bg-black/45 border border-white/30 text-[var(--ink)] flex items-center gap-1.5 active:bg-[var(--amber)] active:text-black"
+        >
+          <span className="inline-block h-2 w-2 rounded-full bg-[var(--amber)]" />
+          ФОТО
+        </button>
+      )}
       <button onClick={onPause} className="pointer-events-auto absolute right-6 top-24 mono text-[11px] px-3 py-2 bg-black/45 border border-white/30 text-[var(--ink)]">ПАУЗА</button>
     </div>
   );

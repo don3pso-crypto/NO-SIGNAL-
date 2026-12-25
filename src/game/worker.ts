@@ -1,6 +1,10 @@
 /// <reference lib="webworker" />
 import { setSeed, sample, newSmp, treeTile, midTile, nearTile, site, TREE_TILE, TREE_R } from "./gen";
 import { buildSite, buildBridge } from "./build";
+import { buildVillage } from "./village";
+import { buildRailTile, buildStation } from "./railway";
+import { stationSlot } from "./gen";
+import { villageSlot } from "./gen";
 
 const G = 32;
 const trees = new Map<number, Float32Array>();
@@ -38,6 +42,7 @@ function terrain(x0: number, z0: number, size: number) {
         road[v * 2 + 1] = zb + (j - 1) * st;
         aux[v * 4 + 1] = o.pad * 255;
         aux[v * 4 + 2] = Math.min(255, Math.max(0, (o.h + 2) * 40));
+        aux[v * 4 + 3] = o.dirt * 255;
         mn = Math.min(mn, o.h);
         mx = Math.max(mx, o.h);
       }
@@ -79,6 +84,7 @@ function terrain(x0: number, z0: number, size: number) {
       pos[v * 3 + 1] -= sk;
       for (let e = 0; e < 4; e++) { nrm[v * 4 + e] = nrm[s * 4 + e]; aux[v * 4 + e] = aux[s * 4 + e]; }
       road[v * 2] = road[s * 2];
+      aux[v * 4 + 3] = aux[s * 4 + 3];
       road[v * 2 + 1] = road[s * 2 + 1];
       v++;
     }
@@ -113,6 +119,23 @@ self.onmessage = (e: MessageEvent) => {
     case "N": {
       const { g, m } = nearTile(a, b, c);
       return post({ g, m }, [g.buffer, m.buffer]);
+    }
+    case "RT": {
+      const r = buildRailTile(a, b);
+      if (!r) return post({ none: 1 }, []);
+      return post({ mesh: r.mesh, coll: r.coll, x: r.x, y: r.y, z: r.z, yaw: r.yaw }, [r.mesh.p.buffer, r.mesh.n.buffer, r.mesh.a.buffer, r.mesh.i.buffer]);
+    }
+    case "RS": {
+      const st = stationSlot(a, b);
+      if (!st) return post({ none: 1 }, []);
+      const r = buildStation(st);
+      return post({ mesh: r.mesh, coll: r.coll, x: r.x, y: r.y, z: r.z, yaw: r.yaw }, [r.mesh.p.buffer, r.mesh.n.buffer, r.mesh.a.buffer, r.mesh.i.buffer]);
+    }
+    case "V": {
+      const v = villageSlot(a, b);
+      if (!v) return post({ none: 1 }, []);
+      const r = buildVillage(v);
+      return post({ mesh: r.mesh, coll: r.coll }, [r.mesh.p.buffer, r.mesh.n.buffer, r.mesh.a.buffer, r.mesh.i.buffer]);
     }
     case "S": {
       const s = site(a, b);

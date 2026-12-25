@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.tools/
+.backup*/
+*.zip
+.test_browser/
+.packwork/
+archives/
+.backup_before_photoreal/

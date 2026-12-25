@@ -92,7 +92,7 @@ export class Drone {
         if (e < 1 + r / rx && y > -0.2) out.push({ n: V().set(dx / (rx * rx), Math.max(y, 0.05) / (ry * ry), dz / (rx * rx)).normalize(), d: (1 + r / rx - e) * Math.min(rx, ry) * 0.5, kind: "wall" });
       }
     }
-    for (const m of [W.sites, W.bridges]) for (const b of m.values()) for (const c of b.coll) this.box(c, p, r, out);
+    for (const m of [W.sites, W.bridges, W.extra]) for (const b of m.values()) for (const c of b.coll) this.box(c, p, r, out);
     if (Math.abs(p.x - roadX(Math.round(p.x / ROAD_STEP), p.z)) < 20) {
       const ri = Math.round(p.x / ROAD_STEP), n0 = Math.round(p.z / POLE_STEP);
       for (let n = n0 - 1; n <= n0 + 1; n++) {

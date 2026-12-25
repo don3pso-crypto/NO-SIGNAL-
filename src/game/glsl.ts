@@ -180,6 +180,22 @@ void main(){
   }
   float wr=vR.x>50.?0.:(1.-smoothstep(3.3,3.95,abs(vR.x)+(n2.g-.45)*1.1+(n3.r-.5)*.55));
   if(wr>.01) roadSurf(vR.x,vR.y,dFdx(vR),dFdy(vR),dist,gC,gN,gR,wr);
+  // Dirt forest tracks (просёлки): sandy soil, twin muddy ruts, damp peat
+  float dk=vX.w;
+  if(dk>.03){
+    float ddx=texture(uMN,vec3(P*1.1,8.)).x*2.-1., ddz=texture(uMN,vec3(P*1.1,8.)).y*2.-1.;
+    vec3 dc=toLin(textureGrad(uMC,vec3(P*.42,8.),dFdx(P)*.42,dFdy(P)*.42).rgb);
+    vec3 gc=toLin(textureGrad(uMC,vec3(P*.45,6.),dFdx(P)*.45,dFdy(P)*.45).rgb);
+    float pathc=smoothstep(.22,.88,dk);
+    float rut=(1.-smoothstep(.12,.38,abs(dk-.46)))*pathc;
+    vec3 soil=mix(gc*vec3(.78,.74,.62),dc*vec3(1.05,1.0,.94),pathc*.7);
+    soil=mix(soil,dc*vec3(.42,.4,.38),rut*.65);
+    gC=mix(gC,soil,smoothstep(.05,.45,dk));
+    gN.xy=mix(gN.xy,vec2(ddx,ddz)*.7,smoothstep(.1,.5,dk)); gR=mix(gR,.94,pathc);
+  }
+  // Bog peat margins darker and wetter near water
+  float bogW=(1.-smoothstep(1.2,3.6,hw))*(1.-wr);
+  gC=mix(gC,gC*vec3(.55,.62,.38),bogW*.55);
 
   // Damp banks and road ditches darker
   float dmp=1.-smoothstep(.0,.6,hw); gC*=1.-.45*dmp; gR=mix(gR,.3,dmp*.85);
@@ -409,7 +425,7 @@ void main(){vec3 p=position,n=normal.xyz;
 #endif
  vP=w;vO=p;vG=normal.xyz;vX=aux;
  gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}`;
-const STR_F = /* glsl */ `${COMMON}${TBN} uniform sampler2DArray uMC,uMN; ${ROAD}
+const STR_F = /* glsl */ `${COMMON}${TBN} uniform sampler2DArray uMC,uMN,uOC,uON; ${ROAD}
 in vec3 vP,vN,vO,vG; in vec4 vX; out vec4 o;
 void main(){
  float nz=ign(gl_FragCoord.xy),L=floor(vX.y*255.+.5);
@@ -423,7 +439,7 @@ void main(){
  vec4 w1=texture(uNoise,q/13.),w2=texture(uNoise,q/53.+.3),w3=texture(uNoise,q/3.7);
  float up=smoothstep(.55,.92,N.y);
  float ao = mix(.14, 1.0, pow(clamp(vX.x,0.,1.), .85));
- if(L>19.5){ // steel (crane lattice / poles fittings)
+ if(L>19.5&&L<29.5){ // steel (crane lattice / poles fittings)
    float ru=smoothstep(.38,.68,w1.r*.5+w3.g*.5);
    a=mix(vec3(.085,.088,.09),vec3(.11,.045,.02),ru);
    r=mix(.42,.78,ru);
@@ -437,6 +453,144 @@ void main(){
    float sh=shadowAt(vP,N,nz,8);
    o=vec4(shade(a, normalize(vec3(nn.x,1.,nn.y)), V, rk, ao, sh, irr(vec3(0.,1.,0.))), 1.);
    return;
+ }
+ // ---- Railway materials: rails, ballast, sleepers, wagons, bridge steel ----
+ if(L==48.||L==49.||(L>=56.&&L<=66.)){
+   vec3 LN=normalize(vG), LP=vO;
+   float ax=abs(LN.x), ay=abs(LN.y), az=abs(LN.z);
+   vec2 lq; if(ay>.6) lq=vec2(LP.x, LP.z); else if(az>=ax) lq=vec2(LP.x, LP.y); else lq=vec2(LP.z, LP.y);
+   float shL=shadowAt(vP,N,nz,6), rL=.85, aoL=ao;
+   vec3 E=irr(N);
+   if(L>55.5&&L<56.5){ // 56 RAIL: shiny steel rail head on top, rusty sides
+     if(N.y>.72){ a=vec3(.30,.31,.32); rL=.28; E=irr(vec3(0.,1.,0.)); }
+     else { a=vec3(.11,.048,.026)*(.75+.5*w3.r); rL=.8; }
+   } else if(L>56.5&&L<57.5){ // 57 BALLAST crushed stone (layer 6)
+     vec2 uv=lq*vec2(.65,.65); vec3 m=texture(uMN,vec3(uv,6.)).xyz;
+     a=toLin(texture(uMC,vec3(uv,6.)).rgb)*vec3(1.2,1.2,1.18); rL=.94;
+     N=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*1.4,(m.y*2.-1.)*1.4,1.));
+   } else if(L>57.5&&L<58.5){ // 58 SLEEPER creosote timber sleepers
+     vec2 uv=vec2(lq.x*1.2, lq.y*1.1); float l=lum(toLin(texture(uMC,vec3(uv,16.)).rgb));
+     a = N.y>.72 ? vec3(l*1.45,l*1.38,l*1.22) : vec3(l*0.62, l*0.5, l*0.42); rL=.9;
+   } else if(L>48.0&&L<49.5){ // 49 bordeaux passenger coach livery
+     float rust=smoothstep(.42,.78,w1.r*.55+w3.g*.45);
+     a=mix(vec3(.18,.045,.036),vec3(.14,.055,.03),rust*.6); rL=mix(.62,.88,rust);
+   } else if(L==48.){ // 48 classic Soviet dark-green platzkart with rust & peeling
+     float rust=smoothstep(.46,.78,w1.r*.5+w3.b*.5), streak=texture(uNoise,vec2(lq.x*2.2,lq.y*.15)).g;
+     a=mix(vec3(.048,.11,.062),vec3(.17,.065,.03),rust*.7)*(.88+.25*streak); rL=mix(.48,.82,rust);
+   } else if(L>59.5&&L<60.5){ // 60 rusty iron dark (gondolas, couplers, bogies, rusted metal)
+     float rust=smoothstep(.28,.66,w1.g*.5+w3.r*.5);
+     a=mix(vec3(.055,.06,.062),vec3(.13,.05,.022),rust); rL=mix(.5,.9,rust);
+   } else if(L>58.5&&L<59.5){ // 59 boxcar oxide-red with rust & panel streaks
+     float rust=smoothstep(.38,.75,w1.r*.55+w3.g*.45);
+     a=mix(vec3(.24,.065,.034),vec3(.17,.06,.028),rust*.75)*(.85+.3*texture(uNoise,vec2(lq.x*3.,lq.y*.3)).r); rL=mix(.72,.88,rust);
+   } else if(L>60.5&&L<61.5){ // 61 coach interior cream/olive panels
+     a=vec3(.28,.27,.19)*(.85+.25*w3.g); rL=.78;
+   } else if(L>61.5&&L<62.5){ // 62 blue platzkart livery
+     float rust=smoothstep(.45,.78,w1.b*.55+w3.r*.45);
+     a=mix(vec3(.065,.12,.2),vec3(.16,.06,.03),rust*.7); rL=mix(.5,.85,rust);
+   } else if(L>62.5&&L<63.5){ // 63 bridge steel girder riveted look
+     float riv=pow(max(0.,sin(lq.x*14.)*sin(lq.y*14.)),10.);
+     a=vec3(.085,.05,.032)*(.85+.4*w1.r)+vec3(riv*.04); rL=.78;
+   } else if(L>63.5&&L<64.5){ a=vec3(.42,.32,.07)*(.7+.5*w3.r); rL=.88; } // 64 faded yellow safety line
+   else if(L>64.5){ a=vec3(.3,.28,.21)*(.85+.25*w1.b); rL=.8; } // 65 cream oil paint walls
+   o=vec4(shade(a,N,V,rL,aoL,shL,E),1.); return;
+ }
+ // ---- New World Expansion materials: wooden houses, interiors, roofs, rustic props ----
+ if(L==8.){ // garden soil beds (layer 8 mud texture)
+   vec2 uv=vP.xz*.42;
+   vec3 m=texture(uMN,vec3(uv,8.)).rgb;
+   a=toLin(texture(uMC,vec3(uv,8.)).rgb)*vec3(.85,.8,.74);
+   o=vec4(shade(a,N,V,.95,ao*.85,shadowAt(vP,N,nz,5),irr(N)),1.); return;
+ }
+ if(L>=29.5){
+   vec3 LN=normalize(vG), LP=vO;
+   float ax=abs(LN.x), ay=abs(LN.y), az=abs(LN.z);
+   vec2 lq; bool wallZ = az>=ax;
+   if(ay>.6) lq=vec2(LP.x, LP.z); else if(wallZ) lq=vec2(LP.x, LP.y); else lq=vec2(LP.z, LP.y);
+   float shL=shadowAt(vP,N,nz,6);
+   float rL=.88; vec3 Nn=N; vec3 col=vec3(0.);
+   if(L<31.5){ // M_LOG 30 exterior logs & M_LOG_IN 31 warm interior logs
+     bool inner=L>30.5;
+     vec2 uv=vec2(lq.x*0.15, LP.y*0.42);
+     vec3 c=toLin(texture(uMC,vec3(uv,16.)).rgb), m=texture(uMN,vec3(uv,16.)).xyz;
+     float l=lum(c);
+     a=inner? vec3(l*1.85,l*1.2,l*0.68) : vec3(l*1.12, l*1.06, l*0.98);
+     float rowY=fract(LP.y/0.235); a*=0.72+0.28*smoothstep(0.,.22,rowY)*smoothstep(0.,.2,1.-rowY);
+     Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*0.35,(m.y*2.-1.)*0.45,1.));
+     rL=.88;
+   } else if(L<32.5){ // M_PLANK weathered grey-brown boards
+     vec2 uv=lq*vec2(.22,.85); a=toLin(texture(uMC,vec3(uv,16.)).rgb); float l=lum(a); a=mix(a,vec3(l*1.2),.65)*vec3(1.18,1.12,1.05);
+     vec3 m=texture(uMN,vec3(uv,16.)).xyz; Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*1.1,(m.y*2.-1.)*1.1,1.));
+   } else if(L<33.5){ // M_SIDING dark weathered siding boards
+     vec2 uv=lq*vec2(.45,.45); a=toLin(texture(uMC,vec3(uv,17.)).rgb); float l=lum(a); a=mix(a,vec3(l*2.6),.35);
+     vec3 m=texture(uMN,vec3(uv,17.)).xyz; Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.),(m.y*2.-1.),1.)); rL=.88;
+   } else { a=vec3(.06); }
+   if(L>=33. && L<35.5){ // 34 blue paint boards (g18) & 35 green paint boards (g20)
+     vec2 uv=lq*vec2(.45,.45);
+     if(L>33.5) { // M_PAINT_GREEN 35 uses layer 20
+       uv=lq*vec2(.42,.45); a=toLin(texture(uMC,vec3(uv,20.)).rgb)*1.25;
+       vec3 m=texture(uMN,vec3(uv,20.)).xyz; Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*1.1,(m.y*2.-1.)*1.1,1.));
+     } else { // M_PAINT_BLUE 34 uses layer 18
+       uv=lq*vec2(.42,.45); a=toLin(texture(uMC,vec3(uv,18.)).rgb)*1.15;
+       vec3 m=texture(uMN,vec3(uv,18.)).xyz; Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*1.1,(m.y*2.-1.)*1.1,1.));
+     }
+     rL=.84;
+   }
+   if(L>35.5&&L<36.5){ vec2 uv=lq*vec2(.4,.44); a=toLin(texture(uMC,vec3(uv,16.)).rgb)*vec3(2.2,1.55,0.78); rL=.88; }
+   if(L>36.5&&L<37.5){ // M_TRIM carved white/cream wood
+     vec2 uv=lq*vec2(.5,.6); vec3 c=toLin(texture(uMC,vec3(uv,16.)).rgb); float l=lum(c);
+     a=vec3(l)*vec3(3.4,3.3,3.0); a=mix(a,c*vec3(.8,.75,.68),smoothstep(.5,.78,w1.g)*.55); rL=.85;
+   }
+   if(L>37.5&&L<39.5){ // Wallpapers 38 & 39 with peeling corners
+     vec2 uv=lq*vec2(.8,.6); float lp=lum(toLin(texture(uMC,vec3(uv,10.)).rgb));
+     float stripe=sin(lq.x*16.)*.5+.5, motif=pow(max(0.,sin(lq.x*32.)*sin(lq.y*30.)),3.);
+     vec3 wp = L<38.5 ? mix(vec3(.24,.16,.10),vec3(.32,.22,.13),stripe*.35+motif*.65) : mix(vec3(.15,.22,.17),vec3(.21,.28,.22),stripe*.35+motif*.65);
+     wp*=.9+.18*lp;
+     float peel=smoothstep(.68,.88,w1.r*.55+w3.g*.45);
+     a=mix(wp,vec3(0.23,0.21,0.18)*(0.8+0.5*lp),peel*.85); rL=.94;
+   }
+   if(L>39.5&&L<40.5){ // Soviet green oil paint
+     float l=lum(toLin(texture(uMC,vec3(lq*.6,12.)).rgb));
+     a=vec3(.075,.12,.072)*(.75+.5*l*2.); a=mix(a,vec3(.19,.2,.15),smoothstep(.72,.92,w3.g)*.4); rL=.72;
+   }
+   if(L>40.5&&L<43.5){ // Roofs: 41 grey asbestos slate, 42 rusty corrugated iron
+     vec2 uv=vec2(lq.x*1.05, lq.y*.55);
+     vec3 m=texture(uMN,vec3(uv,15.)).xyz; Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*1.6,(m.y*2.-1.)*1.6,1.));
+     if(L<41.5){ float l=lum(toLin(texture(uMC,vec3(uv,15.)).rgb)); a=vec3(l)*vec3(1.55,1.6,1.65); rL=.9; }
+     else { float l=lum(toLin(texture(uMC,vec3(uv,15.)).rgb)); float rr=smoothstep(.3,.7,w1.r*.6+w3.r*.4); a=mix(vec3(.17,.055,.026),vec3(l)*vec3(1.2,1.15,1.05),rr*.5); rL=mix(.86,.74,rr); }
+     // Moss on roof planes up-facing
+     if(up>.1){ float ms=smoothstep(.48,.75,w1.g*.5+w2.r*.5)*up; a=mix(a,a*vec3(.65,.85,.4),ms*.7); }
+   }
+   if(L>42.5&&L<43.5){ // M_WOOD_FLOOR plank floorboards
+     vec2 uv=lq*vec2(.45,.45); vec3 c=toLin(texture(uMC,vec3(uv,19.)).rgb); float l=lum(c);
+     a=mix(c,vec3(l*.42),0.72)*vec3(1.5,1.25,0.95);
+     vec3 m=texture(uMN,vec3(uv,19.)).xyz; Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.),(m.y*2.-1.),1.)); rL=.8;
+   }
+   if(L>43.5&&L<44.5){ // M_DARK_WOOD creosote dark timber
+     a=toLin(texture(uMC,vec3(lq*.5,16.)).rgb)*vec3(.42,.38,.35); rL=.88;
+   }
+   if(L>44.5&&L<45.5){ // M_FABRIC faded stripes / ticking mattress
+     float st=sin(lq.x*55.)*.5+.5;
+     a=mix(vec3(.19,.08,.06),vec3(.11,.14,.19),smoothstep(.35,.65,st))*(.65+.5*w1.g); rL=.96;
+   }
+   if(L>45.5&&L<46.5){ // M_STOVE whitewashed Russian brick stove with soot
+     float l=lum(toLin(texture(uMC,vec3(lq*.7,12.)).rgb));
+     a=vec3(.4,.38,.33)*(.7+.6*l); a=mix(a,vec3(.035,.03,.028),smoothstep(.58,.78,w1.b*.6+w3.r*.4)*.85); rL=.9;
+   }
+   if(L>51.5&&L<53.5){ // 52 blue car, 53 cream car rusty
+     vec3 base = L<52.5 ? vec3(.13,.23,.27) : vec3(.27,.23,.16);
+     float rust=smoothstep(.3,.68,w1.r*.55+w3.g*.45);
+     a=mix(base*(.7+.5*w1.b),vec3(.12,.038,.016),rust*.85); rL=mix(.42,.88,rust);
+   }
+   if(L>53.5&&L<54.5){ // 54 M_RUST_IRON rusty & peeling blue metal
+     float rust=smoothstep(.28,.62,w1.g*.55+w3.r*.45);
+     a=mix(vec3(.065,.1,.14),vec3(.15,.05,.02),rust)*(.75+.5*w1.r); rL=mix(.45,.88,rust);
+   }
+   if(L>54.5&&L<55.5){ // 55 M_PORCELAIN old enamelware
+     a=vec3(.36,.35,.32)*(.7+.5*w3.b); rL=.38;
+   }
+   vec3 E=irr(Nn);
+   o=vec4(shade(a,Nn,V,rL,ao,shL,E),1.); return;
  }
  float s=1./3.0;
  vec3 tint=vec3(1.);

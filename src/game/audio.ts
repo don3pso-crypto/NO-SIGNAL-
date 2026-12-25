@@ -77,6 +77,39 @@ export class Sound {
     const g = c.createGain(); g.gain.setValueAtTime(g0, c.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, c.currentTime + d);
     s.connect(b).connect(g).connect(this.out); s.start(0, Math.random() * 2, d + 0.05);
   }
+  shutter() {
+    const c = this.ctx;
+    if (!c) return;
+    const t = c.currentTime;
+    const click = (time: number, freq: number, dur: number, vol: number) => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = "triangle";
+      o.frequency.setValueAtTime(freq, time);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.3, time + dur);
+      g.gain.setValueAtTime(vol, time);
+      g.gain.exponentialRampToValueAtTime(1e-4, time + dur);
+      o.connect(g).connect(this.out);
+      o.start(time);
+      o.stop(time + dur + 0.01);
+    };
+    // First curtain snap + mechanical friction
+    click(t, 2200, 0.012, 0.45);
+    this.burst(1800, 2.5, 0.22, 0.018);
+    // Solenoid / mirror thump
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(260, t + 0.004);
+    o.frequency.exponentialRampToValueAtTime(55, t + 0.04);
+    g.gain.setValueAtTime(0.28, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(1e-4, t + 0.045);
+    o.connect(g).connect(this.out);
+    o.start(t + 0.004);
+    o.stop(t + 0.05);
+    // Second curtain catch ~45ms later
+    click(t + 0.045, 2800, 0.012, 0.4);
+    this.burst(2200, 2.8, 0.18, 0.02);
+  }
+
   hit(k: number, kind: string) {
     const c = this.ctx;
     if (!c) return;

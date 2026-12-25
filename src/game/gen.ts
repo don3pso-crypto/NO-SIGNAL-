@@ -6,6 +6,7 @@
 
 let SEED = 20417;
 const roadCache = new Map<number, number>();
+const dirtHCache = new Map<number, number>();
 const roadSiteCache = new Map<number, Site | null>();
 const bucket = new Map<number, Site[]>();
 
@@ -13,8 +14,13 @@ export const getSeed = () => SEED;
 export function setSeed(s: number) {
   SEED = s | 0;
   roadCache.clear();
+  dirtHCache.clear();
+  railHCache.clear();
   roadSiteCache.clear();
   bucket.clear();
+  vCache.clear();
+  vBucket.clear();
+  stCache.clear();
 }
 
 export function hash(ix: number, iy: number, s: number): number {
@@ -119,6 +125,108 @@ export function roadH(i: number, z: number) {
   return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
 }
 
+
+/* ------------------------------------------- Железная дорога (Railway corridors, 1520mm gauge) */
+export const RAIL_STEP = 3000;
+export const RAIL_OFFSET = 2020;
+export const RAIL_GAUGE = 1.524; // Russian gauge 1520 mm
+export const RAIL_H_ABOVE = 0.57; // rail head above embankment design height railH
+
+export function railX(k: number, z: number) {
+  return k * RAIL_STEP + RAIL_OFFSET + 68 * gn(z / 1950 + k * 6.3, k * 3.7) + 24 * gn(z / 640 - k * 2.1, k * 5.9);
+}
+const railHCache = new Map<number, number>();
+function railHK(k: number, i: number) {
+  const key = (k + 4096) * 16777216 + (i + 8388608);
+  let v = railHCache.get(key);
+  if (v === undefined) {
+    // Long moving average (~190 m) -> smooth gentle gradients like real railways
+    let sum = 0, wsum = 0;
+    for (let j = -6; j <= 6; j++) {
+      const zz = (i + j * 2.2) * 11, xx = railX(k, zz);
+      const [l] = low(xx, zz);
+      const w = 7 - Math.abs(j);
+      sum += l * w; wsum += w;
+    }
+    v = Math.max(4.2, sum / wsum * 0.68 + 3.4);
+    if (railHCache.size > 70000) railHCache.clear();
+    railHCache.set(key, v);
+  }
+  return v;
+}
+export function railH(k: number, z: number) {
+  const q = z / 11, i = Math.floor(q), f = q - i;
+  const a = railHK(k, i - 1), b = railHK(k, i), c = railHK(k, i + 1), d = railHK(k, i + 2);
+  return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
+}
+export const RAIL_TILE = 64;
+/** Signed lateral distance to nearest railway centreline (perpendicular corrected) */
+export function railDist(x: number, z: number): { d: number; k: number } {
+  const k0 = Math.round((x - RAIL_OFFSET) / RAIL_STEP);
+  let best = 1e9, bk = k0;
+  for (let k = k0 - 1; k <= k0 + 1; k++) {
+    const dx = x - railX(k, z);
+    const s = (railX(k, z + 3) - railX(k, z - 3)) / 6;
+    const dd = dx / Math.sqrt(1 + s * s);
+    if (Math.abs(dd) < Math.abs(best)) { best = dd; bk = k; }
+  }
+  return { d: best, k: bk };
+}
+
+/* ------------------------------------------- forest dirt roads (грунтовки и просёлки) */
+export const DIRT_STEP = ROAD_STEP;
+export function dirtX(d: number, z: number) {
+  let x = (d + 0.5) * ROAD_STEP + 205 * gn(z / 880 + d * 11.3, d * 7.9 + 2.2) + 42 * gn(z / 310 - d * 2.7, d * 4.1);
+  // Gently skirt railway embankments so dirt tracks never cut across railway lines (cheap check first)
+  const kr = Math.round((x - RAIL_OFFSET) / RAIL_STEP);
+  if (Math.abs(x - (kr * RAIL_STEP + RAIL_OFFSET)) < 320) for (let k = kr - 1; k <= kr + 1; k++) {
+    const rx = railX(k, z), off = x - rx;
+    if (Math.abs(off) < 95) {
+      const s = 1 - Math.abs(off) / 95;
+      x += Math.sign(off || 1) * 82 * s * s;
+    }
+  }
+  return x;
+}
+function dirtHK(d: number, k: number) {
+  const key = (d + 8192) * 33554432 + (k + 16777216);
+  let v = dirtHCache.get(key);
+  if (v === undefined) {
+    let sum = 0, wsum = 0;
+    for (let j = -5; j <= 5; j++) {
+      const zz = (k + j * 1.2) * 6.4, xx = dirtX(d, zz);
+      const [l] = low(xx, zz);
+      const w = 6 - Math.abs(j) * 0.8;
+      sum += l * w; wsum += w;
+    }
+    v = Math.max(2.4, sum / wsum * 0.78 + 2.4);
+    if (dirtHCache.size > 60000) dirtHCache.clear();
+    dirtHCache.set(key, v);
+  }
+  return v;
+}
+export function dirtH(d: number, z: number) {
+  const q = z / 6.4, k = Math.floor(q), f = q - k;
+  const a = dirtHK(d, k - 1), b = dirtHK(d, k), c = dirtHK(d, k + 1), e = dirtHK(d, k + 2);
+  return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+}
+/** Signed lateral distance from nearest forest dirt track */
+export function dirtDist(x: number, z: number): number {
+  const d = Math.round(x / ROAD_STEP - 0.5);
+  const dx = dirtX(d, z) - x;
+  const s = (dirtX(d, z + 3) - dirtX(d, z - 3)) / 6;
+  return dx / Math.sqrt(1 + s * s);
+}
+/* ------------------------------------------- forestry clearings / просеки */
+export function firebreakDist(x: number, z: number): number {
+  const ca = 0.9128, sa = 0.4082;
+  const u = x * ca - z * sa, v = x * sa + z * ca;
+  const idx = Math.round(u / 470);
+  const off = (hash(idx, 17, 977) / 4294967296 - 0.5) * 65;
+  return Math.abs(u - (idx * 470 + off)) + (Math.abs(gn(v * 0.004, idx * 1.37)) * 0) ;
+}
+
+
 /* ------------------------------------------------------------------ power */
 
 const PA = 0.883, PB = 0.469;
@@ -134,20 +242,59 @@ export const PL_YAW = Math.atan2(-PB, PA);
 
 export interface Smp {
   h: number; rd: number; ra: number; f: number; pad: number; rv: number; br: number;
+  mead: number; bog: number; dirt: number; drd: number; lake: number; glade: number; clear: number; inHouse: number; yard: number; rl: number; rbr: number; rTrack: number;
 }
-export const newSmp = (): Smp => ({ h: 0, rd: 999, ra: 0, f: 0, pad: 0, rv: 1, br: 0 });
+export const newSmp = (): Smp => ({
+  h: 0, rd: 999, ra: 0, f: 0, pad: 0, rv: 1, br: 0,
+  mead: 0, bog: 0, dirt: 0, drd: 999, lake: 0, glade: 0, clear: 0, inHouse: 0, yard: 0, rl: 999, rbr: 0, rTrack: 0,
+});
 
 export function natural(x: number, z: number, o: Smp): Smp {
-  let h = low(x, z)[0];
-  const [, wx, wz] = [0, 0, 0];
-  void wx; void wz;
-  const wx2 = gn(x / 640 + 5.2, z / 640 - 1.3) * 130, wz2 = gn(x / 640 - 8.7, z / 640 + 2.8) * 130;
-  const rv = Math.abs(gn((x + wx2 * 0.6) / 1900 + 77.7, (z + wz2 * 0.6) / 1900 - 31.4));
+  const baseL = low(x, z)[0];
+  let h = baseL;
   const rough = 0.4 + 0.6 * ss(8, 55, h);
   h += gn(x / 165 + 1.7, z / 165) * 6 * rough;
+
+  // Biome fields: bogs (мшистые болота), open meadows (луга и поля), lakes (озёра)
+  const bogN = gn(x / 980 + 31.7, z / 980 - 18.2) * 0.72 + gn(x / 360 - 11.1, z / 360 + 4.7) * 0.32;
+  const bog = ss(0.15, 0.38, bogN);
+  const meadN = gn(x / 840 - 63.1, z / 840 + 28.4) + 0.32 * gn(x / 260 + 8.4, z / 260 - 6.2);
+  const mead = ss(0.16, 0.4, meadN) * (1 - bog);
+  const lkN = gn(x / 1450 + 17.3, z / 1450 - 44.1) * 0.8 + gn(x / 290 + 2.9, z / 290 - 5.6) * 0.2;
+  const lake = ss(0.33, 0.56, lkN) * (1 - bog * 0.85);
+
+  o.bog = bog;
+  o.mead = mead;
+  o.lake = lake;
+
+  if (mead > 0.01) {
+    // Meadows sit on gentler moraine ground
+    h = lerp(h, baseL * 0.72 + 6.5, mead * 0.35);
+  }
+  if (bog > 0.001) {
+    // Sphagnum peat hummocks (~2.2 m above water) with bog pools below water plane y=0
+    const hum = gn(x / 19, z / 19) * 0.55 + gn(x / 6.5, z / 6.5) * 0.22;
+    const pool = ss(0.38, 0.64, gn(x / 62 + 5.5, z / 62 - 3.3)) * 2.6;
+    const peat = 2.25 + hum - pool;
+    h = lerp(h, peat, bog);
+  }
+
+  // Medium undulations and micro hummocks
+  h += gn(x / 53, z / 53 + 4.4) * 1.9 * rough * (1 - bog * 0.7) + gn(x / 17.3, z / 17.3) * 0.5 * (1 - bog * 0.4) + gn(x / 5.7, z / 5.7) * 0.14;
+
+  const wx2 = gn(x / 640 + 5.2, z / 640 - 1.3) * 130, wz2 = gn(x / 640 - 8.7, z / 640 + 2.8) * 130;
+  const rv = Math.abs(gn((x + wx2 * 0.6) / 1900 + 77.7, (z + wz2 * 0.6) / 1900 - 31.4));
   h = carve(h, rv, x, z);
-  h += gn(x / 53, z / 53 + 4.4) * 1.9 * rough + gn(x / 17.3, z / 17.3) * 0.5 + gn(x / 5.7, z / 5.7) * 0.14;
   o.rv = rv;
+
+  // Lakes fill natural basins with gently shelving sandy shores
+  if (lake > 0.001) {
+    const bottom = -3.6 + gn(x / 65, z / 65) * 1.1;
+    h = lerp(h, bottom, lake);
+  }
+
+  o.dirt = 0; o.drd = 999;
+  // Main asphalt roads (existing behaviour preserved)
   const i = Math.round(x / ROAD_STEP), rx = roadX(i, z);
   let rd = x - rx;
   o.br = 0;
@@ -156,14 +303,51 @@ export function natural(x: number, z: number, o: Smp): Smp {
     const s = (roadX(i, z + 3) - roadX(i, z - 3)) / 6;
     rd /= Math.sqrt(1 + s * s);
     const H = roadH(i, z), dh = H - h, a = Math.abs(rd);
-    const br = ss(4.2, 7.5, dh);
+    const br = ss(4.2, 7.5, dh) * (1 - bog * 0.9);
     o.br = br;
-    const w = (1 - ss(4.6, 11 + Math.abs(dh) * 1.8, a)) * (1 - br);
+    const shoulder = 11 + Math.abs(dh) * (bog > 0.25 ? 3.2 : 1.8);
+    const w = (1 - ss(4.6, shoulder, a)) * (1 - br);
     h = lerp(h, H - 0.012 * Math.min(a, 6), w);
   }
   o.rd = rd;
+
+  // Winding dirt forest roads between main highways (просёлочные и лесные дороги)
+  const di = Math.round(x / ROAD_STEP - 0.5);
+  const dTrack = dirtX(di, z);
+  let dd = x - dTrack;
+  if (Math.abs(dd) < 95) {
+    const s = (dirtX(di, z + 3) - dirtX(di, z - 3)) / 6;
+    dd /= Math.sqrt(1 + s * s);
+    o.drd = dd;
+    const trackMask = 1 - ss(0.22, 0.52, lake);
+    const H0 = dirtH(di, z), H = Math.max(H0, bog * 3.0);
+    const a = Math.abs(dd), jn = gn(x / 11, z / 11) * 1.3;
+    const w = (1 - ss(2.7, 9.5 + Math.max(0, H - h) * 0.7, a + jn)) * trackMask;
+    if (w > 0.001) h = lerp(h, H, w * 0.92);
+    o.dirt = (1 - ss(2.3, 3.9, a + jn * 0.5)) * trackMask * (1 - o.br);
+  }
+  o.h = h;
+
+  // Railway embankment / cut (насыпь и выемка) integrated with relief
+  o.rl = 999; o.rbr = 0; o.rTrack = 0;
+  const rInf = railDist(x, z);
+  if (Math.abs(rInf.d) < 140) {
+    o.rl = rInf.d;
+    o.rTrack = 1 - ss(2.0, 3.0, Math.abs(o.rl));
+    const HR = railH(rInf.k, z), dh = HR - h;
+    // Bridge deck handled by rail tile where valley is deep below rails; embankment elsewhere
+    o.rbr = ss(5.4, 8.2, dh);
+    const a = Math.abs(o.rl), jn = gn(x / 9, z / 9) * 0.65;
+    const half = 3.0 + Math.max(0, Math.abs(dh)) * 1.35;
+    const wE = (1 - ss(3.0, Math.max(5.5, half), a + jn)) * (1 - o.rbr);
+    if (wE > 0.001) h = lerp(h, HR, wE * 0.96);
+    // Suppress dirt track overlap right on rails (dirtX already skirts, belt & suspenders):
+    if (a < 4.5) { o.dirt = 0; o.drd = 999; }
+  }
   o.h = h;
   o.pad = 0;
+  o.inHouse = 0;
+  o.yard = 0;
   return o;
 }
 
@@ -203,7 +387,7 @@ export function corridorSite(ri: number, j: number): Site | null {
       const co = Math.cos(yaw), si = Math.sin(yaw);
       natural(x, z, ts);
       const u = plU(x, z);
-      if (Math.abs(u - plLine(plNear(u))) < 58 || ts.rv < 0.045 || ts.h < 1.5 || ts.br > 0.001 || Math.abs(ts.rd) < hx + 11) continue;
+      if (Math.abs(u - plLine(plNear(u))) < 58 || ts.rv < 0.045 || ts.h < 1.5 || ts.br > 0.001 || Math.abs(ts.rd) < hx + 11 || Math.abs(railDist(x, z).d) < hx + 32) continue;
       let mn = ts.h, mx = ts.h, sum = ts.h, ok = true;
       const pts: [number, number][] = [[-hx, -hz], [hx, -hz], [-hx, hz], [hx, hz], [0, 0], [0, -hz], [0, hz]];
       for (const [lx, lz] of pts) {
@@ -222,6 +406,214 @@ export function corridorSite(ri: number, j: number): Site | null {
   return res;
 }
 export const site = corridorSite;
+
+/* ---------------------------------------------------- деревни (Villages along forest dirt tracks) */
+export interface Village {
+  d: number; j: number;
+  x: number; y: number; z: number;
+  yaw: number; c: number; s: number;
+  kind: number; // 0 хутор, 1 деревня, 2 село
+  halfStreet: number;
+  houses: { lx: number; lz: number; hx: number; hz: number; hy: number }[];
+  innerR: number; outerR: number;
+  seed: number;
+}
+export const V_SPAN = 2150;
+const vCache = new Map<number, Village | null>();
+export function clearVillageCache() { vCache.clear(); }
+
+export function villageSlot(d: number, j: number): Village | null {
+  const key = (d + 4096) * 2097152 + (j + 1048576);
+  const got = vCache.get(key);
+  if (got !== undefined) return got;
+  let res: Village | null = null;
+  const prob = rnd(d, j, 801);
+  if (prob < 0.62) {
+    for (let k = 0; k < 4 && !res; k++) {
+      const kind = prob < 0.17 ? 0 : prob < 0.45 ? 1 : 2; // хутора чаще, большие сёла реже
+      const halfLen = kind === 0 ? 34 : kind === 1 ? 82 : 134;
+      const innerR = halfLen + 32, outerR = innerR + 78;
+      const zc = (j + 0.5) * V_SPAN + (rnd(d, j, 802 + k * 3) - 0.5) * 760;
+      const x = dirtX(d, zc), z = zc;
+      // Village centre sits right on dirt track -> dirt road runs down village main street
+      const sTmp = newSmp();
+      natural(x, z, sTmp);
+      const y = sTmp.h;
+      if (y < 1.6 || sTmp.rv < 0.055 || sTmp.lake > 0.15 || sTmp.rd > 0) { if (Math.abs(sTmp.rd) < 180 || sTmp.lake > 0.15) continue; }
+      const slopeDx = natural(x + 40, z, sTmp).h - y;
+      const slopeDz = natural(x, z + 50, sTmp).h - y;
+      if (Math.abs(slopeDx) > 9 || Math.abs(slopeDz) > 11) continue;
+      const rTmp = railDist(x, z);
+      if (Math.abs(rTmp.d) < 95) continue;
+      // Ensure other nearby slots on same dirt track are not too close
+      let clash = false;
+      for (const dj of [-1, 1]) {
+        // simple jitter limit prevents near duplicates in adjacent slots
+        void dj;
+      }
+      if (clash) continue;
+      const dxT = dirtX(d, z + 4) - dirtX(d, z - 4);
+      const yaw = Math.atan2(dxT, 8); // local +Z along dirt track tangent
+      const seed = hash(d, j, 850 + k);
+      // Deterministic house plots along main street (local Z along dirt track, local X lateral)
+      const rr = rng(seed + 77);
+      const halfStreet = halfLen - 2;
+      const nOnSide = kind === 0 ? 2 + Math.floor(rr() * 2) : kind === 1 ? 4 + Math.floor(rr() * 4) : 6 + Math.floor(rr() * 5);
+      const houses: Village["houses"] = [];
+      for (const side of [-1, 1]) {
+        const count = side < 0 ? nOnSide : Math.max(2, nOnSide - (rr() < 0.4 ? 1 : 0));
+        for (let i = 0; i < count; i++) {
+          const slotLen = (halfStreet * 2) / count;
+          const lz = -halfStreet + slotLen * (i + 0.5) + (rr() - 0.5) * slotLen * 0.2;
+          const hx = 3.6 + rr() * 1.1, hz = 4.2 + rr() * 2.0;
+          const plotX = 15.0 + rr() * 3.5;
+          const lx = side * plotX;
+          const hy = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+          let ok = true;
+          for (const p of houses) if (Math.hypot(p.lx - lx, p.lz - lz) < Math.max(hz + 8.5, p.hz + 7.5)) { ok = false; break; }
+          if (!ok) continue;
+          // Keep house ground above water (natural pad handles rest)
+          const wx = x + lx * Math.cos(yaw) + lz * Math.sin(yaw), wz = z - lx * Math.sin(yaw) + lz * Math.cos(yaw);
+          const nh = natural(wx, wz, sTmp).h;
+          if (nh < 0.6) continue;
+          houses.push({ lx, lz, hx, hz, hy });
+        }
+      }
+      if (houses.length < 2) continue;
+      res = { d, j, x, y, z, yaw, c: Math.cos(yaw), s: Math.sin(yaw), kind, halfStreet, innerR, outerR, seed, houses };
+    }
+  }
+  if (vCache.size > 6000) vCache.clear();
+  vCache.set(key, res);
+  return res;
+}
+const vBucket = new Map<number, Village[]>();
+export function clearVillageBucket() { vBucket.clear(); }
+function villageList(x: number, z: number, out: Village[]) {
+  out.length = 0;
+  const B = 512, bx = Math.floor(x / B), bz = Math.floor(z / B);
+  const key = (bx + 65536) * 131072 + (bz + 65536);
+  let arr = vBucket.get(key);
+  if (arr === undefined) {
+    arr = [];
+    const m = 260, lx0 = bx * B - m, lx1 = (bx + 1) * B + m, lz0 = bz * B - m, lz1 = (bz + 1) * B + m;
+    const d0 = Math.floor((lx0 - 280) / ROAD_STEP), d1 = Math.ceil((lx1 + 280) / ROAD_STEP);
+    const j0 = Math.floor((lz0 - 160) / V_SPAN), j1 = Math.ceil((lz1 + 160) / V_SPAN);
+    for (let d = d0; d <= d1; d++) for (let j = j0; j <= j1; j++) {
+      const v = villageSlot(d, j);
+      if (!v) continue;
+      if (v.x > lx0 - v.outerR - 40 && v.x < lx1 + v.outerR + 40 && v.z > lz0 - v.outerR - 40 && v.z < lz1 + v.outerR + 40) arr.push(v);
+    }
+    vBucket.set(key, arr);
+    if (vBucket.size > 8000) vBucket.clear();
+  }
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i], dx = x - v.x, dz = z - v.z;
+    if (dx * dx + dz * dz < (v.outerR + 60) * (v.outerR + 60)) out.push(v);
+  }
+  return out;
+}
+
+
+
+/* ------------------------------------------- Железнодорожные станции (Stations along railway lines) */
+export interface Station {
+  k: number; j: number;
+  x: number; y: number; z: number; // centre on main track axis, y = st.y design rail grade height (ground)
+  yaw: number; c: number; s: number;
+  kind: number; // 0 небольшой разъезд/полустанок, 1 обычная станция с боковыми путями, 2 крупная станция с вагонами
+  halfFlat: number; // half length of flat station yard along local Z
+  seed: number;
+  noTree: [number, number, number, number][];
+}
+export const ST_SPAN = 5400;
+const stCache = new Map<number, Station | null>();
+export function clearStationCache() { stCache.clear(); }
+
+export function stationSlot(k: number, j: number): Station | null {
+  const key = (k + 8192) * 16777216 + (j + 8388608);
+  const got = stCache.get(key);
+  if (got !== undefined) return got;
+  let res: Station | null = null;
+  const pRoll = rnd(k, j, 901);
+  if (pRoll < 0.68) {
+    for (let attempt = 0; attempt < 3 && !res; attempt++) {
+      const kind = pRoll < 0.2 ? 0 : pRoll < 0.55 ? 1 : 2; // разъезды чаще, крупные станции реже
+      const halfFlat = kind === 0 ? 95 : kind === 1 ? 132 : 165;
+      const zc = (j + 0.5) * ST_SPAN + (rnd(k, j, 902 + attempt * 7) - 0.5) * 1800;
+      const x = railX(k, zc), z = zc;
+      const y = railH(k, z);
+      // Ensure rail grade inside flat yard is nearly level (rail tracks at real stations are flat)
+      let maxDy = 0, maxBridge = 0;
+      for (let q = -4; q <= 4; q++) {
+        const zz = z + (q / 4) * halfFlat, xx = railX(k, zz);
+        maxDy = Math.max(maxDy, Math.abs(railH(k, zz) - y));
+        const nT = natural(xx, zz, newSmp()).h;
+        maxBridge = Math.max(maxBridge, Math.max(0, y - nT - 3.5));
+      }
+      if (maxDy > 6.0 || maxBridge > 2.5) continue; // solid embankment yard, not mid-bridge
+      // Avoid villages nearby
+      let nearVillage = false;
+      for (const vd of [Math.round(x / ROAD_STEP - 0.5) - 1, Math.round(x / ROAD_STEP - 0.5), Math.round(x / ROAD_STEP - 0.5) + 1]) {
+        const jj0 = Math.floor((z - 400) / V_SPAN), jj1 = Math.ceil((z + 400) / V_SPAN);
+        for (let vj = jj0; vj <= jj1; vj++) {
+          const v = villageSlot(vd, vj);
+          if (v && Math.hypot(v.x - x, v.z - z) < v.innerR + halfFlat + 140) { nearVillage = true; break; }
+        }
+        if (nearVillage) break;
+      }
+      if (nearVillage) continue;
+      const dxT = railX(k, z + 5) - railX(k, z - 5);
+      const yaw = Math.atan2(dxT, 10); // local +Z along railway tangent
+      const seed = hash(k, j, 950 + attempt * 11);
+      const halfStreetPl = kind === 0 ? 52 : kind === 1 ? 92 : 118;
+      const platXLoc = -1.72 - 2.6, shD = kind === 0 ? 7.8 : 9.4, houseLXLoc = platXLoc - 2.6 - shD / 2 - 1.3;
+      const lastSid = kind === 1 ? 6.4 : kind === 2 ? 12.8 : 6.4;
+      const noTree: [number, number, number, number][] = [
+        [platXLoc, 0, 3.8, halfStreetPl / 2 + 3],
+        [houseLXLoc, 0, (shD + 6) / 2, (kind === 0 ? 15 : kind === 1 ? 21 : 26) / 2 + 3],
+        [platXLoc - 2.6 - 11, -halfStreetPl / 2 + 24, 5, 5],
+        [lastSid + 8.5, -halfFlat + 85, 6, 11],
+      ];
+      res = { k, j, x, y, z, yaw, c: Math.cos(yaw), s: Math.sin(yaw), kind, halfFlat, seed, noTree };
+    }
+  }
+  if (stCache.size > 4000) stCache.clear();
+  stCache.set(key, res);
+  return res;
+}
+function stationList(x: number, z: number, out: Station[]) {
+  out.length = 0;
+  const k0 = Math.round((x - RAIL_OFFSET) / RAIL_STEP);
+  const j0 = Math.floor((z - 420) / ST_SPAN), j1 = Math.ceil((z + 420) / ST_SPAN);
+  for (let k = k0 - 1; k <= k0 + 1; k++) {
+    for (let j = j0; j <= j1; j++) {
+      const st = stationSlot(k, j);
+      if (!st) continue;
+      const dx = x - st.x, dz = z - st.z;
+      if (dx * dx + dz * dz < 480 * 480) out.push(st);
+    }
+  }
+  return out;
+}
+const _stScratch: Station[] = [];
+export { stationList };
+
+/** Design track height on embankment with level station yards (used by terrain in sample() and rail tiles) */
+export function railTrackY(k: number, z: number): number {
+  for (let j = Math.floor((z - 420) / ST_SPAN); j <= Math.ceil((z + 420) / ST_SPAN); j++) {
+    const st = stationSlot(k, j);
+    if (!st) continue;
+    const az = Math.abs(z - st.z);
+    if (az < st.halfFlat + 65) {
+      const t = clamp((az - st.halfFlat) / 52, 0, 1);
+      const w = 1 - t * t * (3 - 2 * t);
+      return lerp(railH(k, z), st.y, w);
+    }
+  }
+  return railH(k, z);
+}
+
 
 function sitesAt(x: number, z: number): Site[] {
   const B = 512, bx = Math.floor(x / B), bz = Math.floor(z / B), k = (bx + 1048576) * 4194304 + (bz + 1048576);
@@ -255,15 +647,111 @@ export function sample(x: number, z: number, o: Smp): Smp {
     if (w > 0.001) o.h = lerp(o.h, s.y + gn(x / 6, z / 6) * 0.08, w);
   }
   o.pad = 1 - ss(3, 17, sd + gn(x / 9, z / 9) * 5);
-  let f = 0.6 + 0.62 * gn(x / 330 + 41.3, z / 330 - 9.9) + 0.26 * gn(x / 88 - 5.5, z / 88 + 71.2);
+  // Forestry clearings (просеки) — broken straight glades through forest compartments
+  const glD = firebreakDist(x, z);
+  const segN = gn(x / 420 + 3.1, z / 420 - 8.4);
+  const glade = (1 - ss(4.2, 10.5, glD + gn(x / 19, z / 19) * 1.8)) * ss(-0.18, 0.18, segN) * (1 - ss(0.35, 0.7, o.lake)) * (1 - o.bog * 0.6);
+  o.glade = clamp(glade, 0, 1);
+
+  // Forest cover: taiga arrays vs open fields (луга), bogs (болота), shore sand and clearings
+  let f = 0.62 + 0.65 * gn(x / 330 + 41.3, z / 330 - 9.9) + 0.28 * gn(x / 88 - 5.5, z / 88 + 71.2);
+  f *= 1 - 0.94 * o.mead * ss(-0.3, 0.3, gn(x / 85, z / 85) + 0.25);
+  f *= 1 - 0.86 * ss(0.35, 0.85, o.bog + gn(x / 45, z / 45) * 0.2); // sparse stunted pines on bog margins
+  f *= 1 - 0.94 * o.glade;
+  f *= 1 - 0.98 * o.dirt;
+  f *= ss(4.8, 12, Math.abs(o.drd) + gn(x / 14, z / 14) * 2.2);
   const u = plU(x, z);
   f *= ss(15, 23, Math.abs(u - plLine(plNear(u))) + gn(x / 21, z / 21) * 3);
   f *= ss(7, 14, Math.abs(o.rd) + gn(x / 14, z / 14) * 2);
   f *= ss(11, 30, sd);
-  f *= ss(0.7, 2.6, o.h);
+  f *= ss(0.9, 2.9, o.h);
+  // Villages: gentle ground levelling around plots, trees cleared ONLY on yards near houses (village stays inside forest!)
+  const vList = _vScratch;
+  villageList(x, z, vList);
+  let vmYard = 0, houseYardClear = 0, vClearGlobal = 0;
+  o.inHouse = 0;
+  for (let i = 0; i < vList.length; i++) {
+    const v = vList[i], dx = x - v.x, dz = z - v.z, d = Math.hypot(dx, dz);
+    if (d < v.outerR + 40) {
+      const lxV = dx * v.c - dz * v.s, lzV = dx * v.s + dz * v.c;
+      const yardBand = (1 - ss(32, 58, Math.abs(lxV) + gn(x / 13, z / 13) * 5)) * (1 - ss(v.halfStreet + 8, v.halfStreet + 42, Math.abs(lzV)));
+      const padW = (1 - ss(v.halfStreet * 0.65, v.halfStreet + 48, Math.abs(lzV))) * (1 - ss(42, 95, Math.abs(lxV)));
+      const groundTarget = v.y + gn(x / 34, z / 34) * 0.28;
+      o.h = lerp(o.h, groundTarget, padW * 0.85);
+      vClearGlobal = Math.max(vClearGlobal, yardBand);
+      for (const h of v.houses) {
+        const ux = lxV - h.lx, uz = lzV - h.lz;
+        const cH = Math.cos(h.hy), sH = Math.sin(h.hy);
+        const lxH = ux * cH - uz * sH, lzH = ux * sH + uz * cH;
+        if (Math.abs(lxH) < h.hx + 2.8 && Math.abs(lzH) < h.hz + 3.2) {
+          houseYardClear = 1;
+          if (Math.abs(lxH) < h.hx + 0.25 && Math.abs(lzH) < h.hz + 0.25) o.inHouse = 1;
+        }
+      }
+    }
+  }
+  o.yard = clamp(vClearGlobal * (1 - o.inHouse) * (1 - o.dirt), 0, 1);
+  f *= 1 - vClearGlobal * 0.62;
+  f *= 1 - houseYardClear;
+  vmYard = o.yard;
+  // Railway station level yards (уровневые станционные площадки)
+  const stL = _stScratch;
+  if (Math.abs(o.rl) < 140) stationList(x, z, stL); else stL.length = 0;
+  let yardMask = 0;
+  for (let i = 0; i < stL.length; i++) {
+    const st = stL[i];
+    const dx = x - st.x, dz = z - st.z;
+    // transform world delta into station-local coordinates (local Z along track):
+    const lx = dx * st.c - dz * st.s;
+    const lz = dx * st.s + dz * st.c;
+    // Yard width: local X between -24 and +26 (platforms, 3 tracks & station building)
+    const az = Math.abs(lz), ax = Math.abs(lx - 2);
+    if (az < st.halfFlat + 70 && ax < 58) {
+      const wz = 1 - ss(st.halfFlat, st.halfFlat + 42, az);
+      const wx = 1 - ss(24, 50, ax);
+      const w = wz * wx;
+      if (w > 0.001) {
+        // Along main line (|lx|<2.8m) match smooth railH, elsewhere flat station grade st.y
+        const alongTarget = Math.abs(lx) < 3 ? st.y : st.y;
+        o.h = lerp(o.h, alongTarget, w * 0.985);
+        yardMask = Math.max(yardMask, w);
+      }
+    }
+  }
+  // (plot-based clearing above)
+  o.yard = clamp(vmYard * (1 - o.inHouse) * (1 - o.dirt), 0, 1);
+  // Station yards: trees well clear of tracks, platforms & houses; sparse weeds on gravel verges allowed
+  for (const st of stL) {
+    const dx = x - st.x, dz = z - st.z;
+    const lx = dx * st.c - dz * st.s, lz = dx * st.s + dz * st.c;
+    if (Math.abs(lz) < st.halfFlat - 46) {
+      const sids = st.kind === 2 ? [6.4, 12.8] : [6.4];
+      for (const sx of sids) {
+        const dSid = Math.abs(lx - sx);
+        f *= ss(3.0, 7.5, dSid);
+        if (dSid < 2.5) o.rTrack = 1;
+      }
+    }
+    for (const b of st.noTree) {
+      if (Math.abs(lx - b[0]) < b[2] + 1.5 && Math.abs(lz - b[1]) < b[3] + 1.5) f = 0;
+    }
+  }
+  void yardMask;
+  if (yardMask > 0.35) o.pad = Math.max(o.pad, 0.5);
+  f *= ss(0.6, 2.2, o.h);
+  if (o.rl < 100) { // rail track bed tree clearance below
+    // Embankment top follows railTrackY on non-bridge sections (level inside stations!)
+    const rkR = railDist(x, z).k;
+    const aRl = Math.abs(o.rl);
+    const embW = 1 - ss(3.0, 7.5 + Math.max(0, Math.abs(railTrackY(rkR, z) - o.h)) * 1.4, aRl);
+    o.h = lerp(o.h, railTrackY(rkR, z), embW * (1 - o.rbr) * 0.98);
+    f *= ss(5.5, 12.5, aRl + gn(x / 12, z / 12) * 2.2); // clear forest along rails
+  }
   o.f = clamp(f, 0, 1);
+  o.clear = clamp(Math.max(o.dirt, 1 - ss(11, 30, sd)), 0, 1);
   return o;
 }
+const _vScratch: Village[] = [];
 const hs = newSmp();
 export const heightAt = (x: number, z: number) => sample(x, z, hs).h;
 
@@ -284,13 +772,17 @@ export function treeTile(tx: number, tz: number): Float32Array {
       if (keep > 0.93) continue;
       sample(x, z, o);
       if (keep > o.f * 1.06 || o.h < 1) continue;
+      if (o.inHouse > 0.5 || (o.dirt > 0.35)) continue;
       const h = o.h, f = o.f;
       const gx = heightAt(x + 1.6, z) - h, gz = heightAt(x, z + 1.6) - h;
       if (gx * gx + gz * gz > 2.8) continue;
       const pf = 0.5 + 0.95 * gn(x / 410 + 7.7, z / 410 - 3.1);
       const r2 = rnd(gi, gj, 4), r3 = rnd(gi, gj, 5), r4 = rnd(gi, gj, 6), r5 = rnd(gi, gj, 7);
       let type: number, sc: number;
-      if (r2 < (f < 0.42 ? 0.55 : 0.14)) {
+      if (o.bog > 0.35 && r2 < 0.65) {
+        type = r4 < 0.7 ? 7 : 6; // stunted bog pines
+        sc = 0.28 + r5 * 0.42;
+      } else if (r2 < (f < 0.42 ? 0.55 : 0.14)) {
         type = r4 < 0.55 ? 6 : 7;
         sc = 0.45 + r5 * 0.7;
       } else if (r3 < pf) {
@@ -345,7 +837,7 @@ export function midTile(tx: number, tz: number): Float32Array {
   for (let i = 0; i < 22; i++) {
     const x = X0 + R() * MID_TILE, z = Z0 + R() * MID_TILE, a = R(), b = R(), y = R() * 6.28;
     sample(x, z, o);
-    if (Math.abs(o.rd) < 5.2 || o.br > 0.5) continue;
+    if (Math.abs(o.rd) < 5.2 || o.br > 0.5 || o.dirt > 0.25 || o.pad > 0.4 || o.inHouse > 0.4 || Math.abs(o.rl) < 6.5) continue;
     const gx = heightAt(x + 2, z) - o.h, gz = heightAt(x, z + 2) - o.h, sl = Math.hypot(gx, gz) / 2;
     const rk = 0.12 + 0.55 * ss(0.05, 0.55, gn(x / 190 + 3.3, z / 190 - 8.8)) + 0.9 * ss(0.35, 1, sl) + 0.5 * (1 - ss(0.4, 3, Math.abs(o.h - 0.3)));
     if (a > rk || o.h < -1.5) continue;
@@ -356,7 +848,7 @@ export function midTile(tx: number, tz: number): Float32Array {
   for (let i = 0; i < 6; i++) {
     const x = X0 + R() * MID_TILE, z = Z0 + R() * MID_TILE, a = R(), y = R() * 6.28, s = R();
     sample(x, z, o);
-    if (o.f < 0.3 || o.h < 1.2 || a > o.f * 0.85) continue;
+    if (o.f < 0.3 || o.h < 1.2 || o.dirt > 0.15 || o.pad > 0.2 || a > o.f * 0.85) continue;
     if (i < 4) put(K_LOG, x, z, 0.85 + s * 0.9, 0.04, 1, y);
     else put(K_STUMP, x, z, 0.8 + s * 0.5, 0.06, 0.8, y);
   }
@@ -427,26 +919,42 @@ export function nearTile(tx: number, tz: number, density: number): { g: Float32A
     const ar = Math.abs(o.rd), edge = ar + gn(x / 2.6, z / 2.6) * 1.4;
     if (o.br < 0.5 && edge < 3.25) continue;
     const shoulder = o.br > 0.5 ? 1 : ss(3.2, 7.2, edge);
+    if (o.dirt > 0.32 || o.inHouse > 0.4 || o.rTrack > 0.4) continue; // bare wheel tracks and indoor floors
     const patch = gn(x / 8.5 + 9.1, z / 8.5), patch2 = gn(x / 3.1 - 4.2, z / 3.1 + 7.7);
     const wet = gn(x / 31 - 4, z / 31 + 8);
     let type = 0, sc = 1, keep = 0.5;
-    if (o.f > 0.25) {
-      // Taiga floor: mostly moss & duff with clumped sedge islands and real ferns
+    if (o.yard > 0.25) {
+      // Abandoned village yards: wild tall grass tufts and occasional fern clumps
+      keep = 0.34 + 0.25 * ss(-0.35, 0.45, patch);
+      type = c < 0.45 ? 0 : (c < 0.85 ? 1 : 2);
+      sc = 1.25 + d * 1.05;
+      if (e < 0.05 && patch > 0.12) { type = 4; sc = 0.85 + d * 0.45; keep = 0.75; }
+    } else if (o.bog > 0.35 && o.h > 0.05) {
+      // Sphagnum sedge mire
+      type = c < 0.62 ? 2 : (c < 0.85 ? 1 : 6);
+      sc = (0.9 + d * 0.85) * (1 + (0.8 - Math.min(0.8, o.h)) * 1.4);
+      keep = 0.72;
+    } else if (o.mead > 0.4 || o.glade > 0.4) {
+      // Meadow grass and wild grass drifts
+      type = c < 0.45 ? 2 : (c < 0.78 ? 1 : 0);
+      sc = 0.95 + d * 0.6;
+      keep = 0.78;
+    } else if (o.f > 0.25) {
+      // Taiga forest floor
       keep = 0.2 + 0.38 * ss(-0.28, 0.42, patch) * (1 - 0.35 * o.f);
-      const sel = c;
-      if (sel < 0.13) { type = 4; sc = 0.78 + d * 0.55; keep = Math.min(1, keep * 1.45); }
-      else if (sel < 0.42) { type = 1; sc = 0.85 + d * 0.5; }
-      else if (sel < 0.72) { type = 0; sc = 0.8 + d * 0.45; }
-      else if (sel < 0.86) { type = 6; sc = 0.8 + d * 0.4; }
+      if (c < 0.13) { type = 4; sc = 0.78 + d * 0.55; keep = Math.min(1, keep * 1.45); }
+      else if (c < 0.42) { type = 1; sc = 0.85 + d * 0.5; }
+      else if (c < 0.72) { type = 0; sc = 0.8 + d * 0.45; }
+      else if (c < 0.86) { type = 6; sc = 0.8 + d * 0.4; }
       else { type = 3; sc = 0.8 + d * 0.5; }
       if (e < 0.13 && patch > -0.22) {
         const q = orient(-sx, 1, -sz, b * 6.28), k = K_FERN + (e < 0.055 ? 0 : e < 0.095 ? 3 : e < 0.115 ? 2 : 1);
         m.push(k, lx, o.h - 0.03, lz, 0.6 + c * 0.55, q[0], q[1], q[2], q[3], a);
       }
     } else {
-      // Verge grass along road and forest clearings in soft drifts
+      // Verge grass along roads and clearings in soft drifts
       const verge = 1 - ss(5.5, 16, edge);
-      keep = 0.28 + 0.48 * ss(-0.35, 0.4, patch * 0.7 + verge * 0.45 + (patch2 - 0) * 0.25);
+      keep = 0.28 + 0.48 * ss(-0.35, 0.4, patch * 0.7 + verge * 0.45 + patch2 * 0.25);
       if (o.h < 1.2 || edge < 4.1) keep *= 0.4;
       const dry = ss(-0.2, 0.45, wet);
       if (edge > 4.0 && edge < 11 && c < 0.58 - dry * 0.25) { type = 2; sc = 0.85 + d * 0.55; }

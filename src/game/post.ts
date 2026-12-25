@@ -179,7 +179,7 @@ const UP_F = /* glsl */ `${HEAD} uniform sampler2D tC; uniform vec2 uPx; uniform
 
 /* ---------------- Final camera & colour pipeline ---------------- */
 const FIN_F = /* glsl */ `${HEAD}
-uniform sampler2D tC,tB,tE; uniform vec2 uCan,uRes; uniform vec4 uLens,uRs,uGr; uniform vec3 uShT,uHiT; uniform float uTime,uGl,uStat,uFade,uGrain,uSharp;
+uniform sampler2D tC,tB,tE; uniform vec2 uCan,uRes,uCrop; uniform vec4 uLens,uRs,uGr; uniform vec3 uShT,uHiT; uniform float uTime,uGl,uStat,uFade,uGrain,uSharp;
 float h1(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
 vec2 lens(vec2 p,float s){float R=length(vec2(uLens.z,1.)),r=length(p*vec2(uLens.z,1.))/R;float t=r*uLens.x;float f=r>1e-3?tan(t)/(r*tan(uLens.x)):uLens.x/tan(uLens.x);return p*mix(1.,f,uLens.y)*(1.-s*r*r);}
@@ -197,7 +197,7 @@ vec3 agx(vec3 v){
 void main(){
  vec2 uv=vUv;float gl=uGl;
  if(gl>.001){float ln=floor(uv.y*mix(60.,18.,h1(vec2(floor(uTime*9.),3.))));float q=h1(vec2(ln,floor(uTime*21.)));if(q<gl*.75)uv.x+=(h1(vec2(ln,floor(uTime*27.)+7.))-.5)*gl*.22;vec2 bk=floor(uv*vec2(40.,22.));if(h1(bk+floor(uTime*13.))<gl*.35)uv+=(vec2(h1(bk),h1(bk+9.))-.5)*.09*gl;}
- vec2 p=uv*2.-1.;
+ vec2 p=(uv*2.-1.)*uCrop;
  float v=p.y;p.x+=uRs.x*v+uRs.w*.0009*sin(v*41.+uTime*610.);p.y+=uRs.y*v+uRs.w*.0007*sin(v*57.+uTime*733.);p+=vec2(-p.y/uLens.z,p.x*uLens.z)*uRs.z*v*.7;
  float r2=dot(p*vec2(uLens.z,1.),p*vec2(uLens.z,1.))/(uLens.z*uLens.z+1.);
  float ca=uLens.w;vec2 g0=lens(p,0.);
@@ -316,7 +316,7 @@ export class Pipeline {
       uVP: v(this.VPj), uVPu: v(this.VPu), uPVP: v(this.PVP), uReset: v(1), uShut: v(0.55), uDt: v(0.016), uKey: v(0.19),
       uFog: v(new THREE.Vector4(0.0042, 30, 0.00062, -2)), uFogSun: v(new THREE.Color()), uFogTint: v(new THREE.Color(1, 1, 1)), uHG: v(0.66),
       uLens: v(new THREE.Vector4(1.1, 0.6, 1.78, 0.002)), uRs: v(new THREE.Vector4()), uGr: v(new THREE.Vector4(1.08, 1.06, 0, 0)), uShT: v(new THREE.Color(0, 0, 0)), uHiT: v(new THREE.Color(0, 0, 0)),
-      uGl: v(0), uStat: v(0), uFade: v(0), uGrain: v(1), uSharp: v(0.65),
+      uGl: v(0), uStat: v(0), uFade: v(0), uGrain: v(1), uSharp: v(0.65), uCrop: v(new THREE.Vector2(1, 1)),
     };
     const mk = (f: string, u: Uniforms, d: Record<string, number | string> = {}) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: FSV, fragmentShader: f, uniforms: { ...U, ...this.own, ...u }, depthTest: false, depthWrite: false, defines: d });
     const g = Math.pow(620, 1 / q.ssr).toFixed(4);

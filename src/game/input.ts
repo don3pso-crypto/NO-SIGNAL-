@@ -67,7 +67,7 @@ export class Input {
       if (any) this.pad = true;
       if (this.pad) L = [d(a[0]), d(a[1]), d(a[2]), d(a[3])];
       c.boost = c.boost || !!g.buttons[5]?.pressed || (g.buttons[7]?.value ?? 0) > 0.4;
-      const map: Record<number, string> = { 9: "Escape", 3: "KeyM", 2: "KeyP", 1: "KeyR" };
+      const map: Record<number, string> = { 9: "Escape", 3: "KeyM", 2: "KeyP", 1: "KeyR", 0: "KeyF", 4: "KeyF" };
       for (const i in map) { const p = !!g.buttons[+i]?.pressed; if (p && !this.btn[+i]) this.onKey(map[i]); this.btn[+i] = p; }
     }
     if (this.touch.on) {

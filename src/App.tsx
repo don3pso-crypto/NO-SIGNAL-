@@ -19,13 +19,15 @@ export default function App() {
   const [attempt, setAttempt] = useState(0);
   const [lost, setLost] = useState(false);
   const [touch] = useState(() => matchMedia("(pointer: coarse)").matches);
+  const [photoFlash, setPhotoFlash] = useState(false);
+  const [photoNotice, setPhotoNotice] = useState<{ filename: string; x: number; y: number; z: number; speed: number } | null>(null);
 
   useEffect(() => {
-    let dead = false, timer: ReturnType<typeof setTimeout> | undefined, cleanTimer: ReturnType<typeof setTimeout> | undefined;
+    let dead = false, timer: ReturnType<typeof setTimeout> | undefined, cleanTimer: ReturnType<typeof setTimeout> | undefined, photoTimer: ReturnType<typeof setTimeout> | undefined;
     let g: Game | null = null;
     setErr(null);
     setProg(0);
-    const startOpts: Opts = { env: "mist", quality: "auto", mode: "cine", sens: 1.0, volume: 0.8, lens: 0.58 };
+    const startOpts: Opts = { env: "mist", quality: "auto", mode: "cine", sens: 1.0, volume: 0.8, lens: 0.58, fov: 88, exposure: 0.0 };
     try {
       g = new Game(canvasRef.current!, startOpts);
     } catch (e) {
@@ -68,11 +70,21 @@ export default function App() {
       });
     };
     g.onCleanKey = hToggle;
+
+    g.onPhotoSaved = (info) => {
+      setPhotoFlash(true);
+      setTimeout(() => setPhotoFlash(false), 85);
+      setPhotoNotice(info);
+      clearTimeout(photoTimer);
+      photoTimer = setTimeout(() => setPhotoNotice(null), 3200);
+    };
+
     return () => {
       dead = true;
       clearInterval(id);
       clearTimeout(timer);
       clearTimeout(cleanTimer);
+      clearTimeout(photoTimer);
       gameRef.current?.dispose();
       gameRef.current = null;
       document.body.classList.remove("flying");
@@ -111,12 +123,35 @@ export default function App() {
     <div className="relative h-full w-full overflow-hidden bg-[#11120f]">
       <canvas id="view" ref={canvasRef} />
       <div id="ui" className="contents">
-      {touch && phase === "fly" && <TouchPads gRef={gameRef} onPause={() => gameRef.current?.pause()} />}
+      {touch && phase === "fly" && <TouchPads gRef={gameRef} onPause={() => gameRef.current?.pause()} onPhoto={() => gameRef.current?.takePhoto()} />}
       {phase === "loading" && <LoadingScreen p={prog} s={progTxt} err={err} onRetry={() => setAttempt((a) => a + 1)} />}
       {phase === "menu" && <MainMenu gRef={gameRef} onFly={handleFly} />}
       <Hud gRef={gameRef} visible={phase === "fly"} clean={clean} />
       <NoiseVideo active={phase === "pause"} />
       {phase === "pause" && <PauseMenu gRef={gameRef} onResume={handleResume} onMenu={handleMenu} />}
+
+      {/* Оптическая вспышка затвора камеры */}
+      {photoFlash && (
+        <div className="pointer-events-none fixed inset-0 z-40 bg-white/20 transition-opacity duration-100 ease-out" />
+      )}
+
+      {/* Ненавязчивое FPV-уведомление о сохранении кадра */}
+      {photoNotice && (
+        <div className="pointer-events-none fixed top-9 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center fade-up">
+          <div className="flex items-center gap-2.5 px-3.5 py-1.5 bg-[#121310]/90 border border-[var(--amber)]/80 backdrop-blur-md shadow-lg shadow-black/50">
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--amber)]" />
+            <span className="mono text-[11px] font-semibold text-[var(--ink)] tracking-wider">
+              КАДР СОХРАНЁН · 1920×1080 PNG
+            </span>
+            <span className="mono text-[10px] text-[var(--ink-soft)] tracking-widest pl-1 border-l border-white/20">
+              {photoNotice.filename}
+            </span>
+          </div>
+          <div className="mt-1 mono text-[9.5px] text-[var(--ink-soft)] tracking-widest">
+            X {photoNotice.x} Z {photoNotice.z} Y {photoNotice.y} · {photoNotice.speed} КМ/Ч
+          </div>
+        </div>
+      )}
 
       {/* Чистый кадр — подсказка на 2.4 с */}
       {cleanToast && phase === "fly" && (
@@ -147,6 +182,7 @@ export default function App() {
               <span><b className="text-[var(--ink)]">МЫШЬ</b> {gameRef.current?.o.mode === "cine" ? "курс и тангаж" : "крен / тангаж"}</span>
               <span><b className="text-[var(--ink)]">ПРОБЕЛ/CTRL</b> вверх/вниз</span>
               <span><b className="text-[var(--ink)]">SHIFT</b> форсаж</span>
+              <span><b className="text-[var(--ink)]">F</b> фото 1080p</span>
               <span><b className="text-[var(--ink)]">M</b> режим</span>
               <span><b className="text-[var(--ink)]">P</b> автопилот</span>
               <span><b className="text-[var(--ink)]">H</b> чистый кадр</span>

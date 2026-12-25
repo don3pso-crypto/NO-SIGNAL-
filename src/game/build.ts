@@ -28,7 +28,7 @@ const DIRS: number[][] = [];
   }
 }
 
-class B {
+export class B {
   p: number[] = []; n: number[] = []; a: number[] = []; i: number[] = [];
   box6: number[] = []; // occluders
   col: number[] = []; // colliders

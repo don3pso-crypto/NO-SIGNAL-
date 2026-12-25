@@ -15,7 +15,16 @@ export interface Tele {
   speed: number; agl: number; asl: number; volts: number; mah: number; dist: number; best: number; time: number; roll: number; pitch: number; yaw: number;
   lq: number; g: number; thr: number; crashed: number; auto: boolean; mode: Mode; fps: number; res: number; prox: number; stat: number;
 }
-export interface Opts { env: EnvId; quality: QId; mode: Mode; sens: number; volume: number; lens: number; }
+export interface Opts {
+  env: EnvId;
+  quality: QId;
+  mode: Mode;
+  sens: number;
+  volume: number;
+  lens: number;
+  fov: number;
+  exposure: number;
+}
 
 const v = <T,>(value: T) => ({ value });
 
@@ -25,12 +34,17 @@ export class Game {
   env: Env; q: Quality; phase: Phase = "loading"; o: Opts; mobile: boolean;
   tele: Tele = { speed: 0, agl: 0, asl: 0, volts: 25.2, mah: 0, dist: 0, best: 0, time: 0, roll: 0, pitch: 0, yaw: 0, lq: 99, g: 1, thr: 0, crashed: 0, auto: true, mode: "cine", fps: 60, res: 1, prox: 9, stat: 0 };
   onPhase: (p: Phase) => void = () => {}; onNote: (s: string) => void = () => {}; onCleanKey: (() => void) | null = null;
+  onPhotoSaved: ((info: { filename: string; x: number; y: number; z: number; speed: number; blob?: Blob }) => void) | null = null;
   private last = 0; private raf = 0; private adapt = 1; private ema = 16; private cool = 0; private pq = new THREE.Quaternion(); private wv = new THREE.Vector3();
   lastScene = { calls: 0, triangles: 0 };
   private saveT = 0; private inside = 0; private insT = 0; private gl = 0; private dead = false; private skyTok = 0; private hold = false;
+  private photoRT: THREE.WebGLRenderTarget | null = null;
+  private photoPixels: Uint8Array | null = null;
+  private photoCanvas: HTMLCanvasElement | null = null;
+  private takingPhoto = false;
 
   constructor(public canvas: HTMLCanvasElement, o: Opts) {
-    this.o = o;
+    this.o = { ...o, fov: o.fov ?? 88, exposure: o.exposure ?? 0.0 };
     this.mobile = matchMedia("(pointer: coarse)").matches;
     this.r = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, depth: false, stencil: false, powerPreference: "high-performance" });
     this.r.autoClear = false;
@@ -196,7 +210,7 @@ export class Game {
     P.uFogSun.value.setRGB(e.sun[0] * e.fogSun, e.sun[1] * e.fogSun, e.sun[2] * e.fogSun);
     P.uFogTint.value.setRGB(...e.tint);
     P.uHG.value = e.hg;
-    P.uKey.value = e.key;
+    P.uKey.value = e.key * Math.pow(2, this.o.exposure ?? 0.0);
     P.uGr.value.set(e.sat, e.pow, e.lift, 0);
     P.uShT.value.setRGB(...e.sh);
     P.uHiT.value.setRGB(...e.hi);
@@ -212,7 +226,8 @@ export class Game {
     const cap = Math.min(1, 2560 / Math.max(w, h));
     this.pipe.setSize(Math.round(w * cap), Math.round(h * cap), Math.min(1.2, (this.q.scale / Math.max(1, d * cap)) * this.adapt * (d * cap > 1 ? 1.15 : 1)));
     this.cam.aspect = w / h;
-    this.cam.fov = w / h < 1 ? 104 : 88;
+    const baseFov = w / h < 1 ? (this.o.fov + 16) : this.o.fov;
+    this.cam.fov = baseFov;
     const t = Math.tan((this.cam.fov * Math.PI) / 360);
     this.pipe.own.uLens.value.x = Math.atan(t * Math.hypot(this.cam.aspect, 1));
     this.pipe.own.uLens.value.y = this.o.lens;
@@ -222,6 +237,7 @@ export class Game {
 
   key(c: string) {
     if (c === "KeyH" && (this.phase === "fly" || this.phase === "pause")) { this.onCleanKey?.(); return; }
+    if (c === "KeyF" && (this.phase === "fly" || this.phase === "menu")) { this.takePhoto(); return; }
     if (this.phase === "fly") {
       if (c === "Escape") this.pause();
       else if (c === "KeyR") { this.drone.respawn(); }
@@ -275,7 +291,134 @@ export class Game {
     if (p.lens !== undefined && this.pipe) this.pipe.own.uLens.value.y = p.lens;
     if (p.volume !== undefined) { this.sound.setVolume(p.volume); this.sound.start(); }
     if (p.mode !== undefined && this.drone) { this.o.mode = p.mode; this.drone.mode = p.mode; if (p.mode === "cine" || this.drone.auto) this.syncLook(); this.drone.thr = 0.5; }
+    if (p.fov !== undefined) {
+      this.o.fov = p.fov;
+      this.resize();
+    }
+    if (p.exposure !== undefined) {
+      this.o.exposure = p.exposure;
+      if (this.pipe) {
+        this.pipe.own.uKey.value = this.env.key * Math.pow(2, this.o.exposure);
+      }
+    }
     if (p.quality !== undefined) this.applyQuality(p.quality);
+  }
+
+  async takePhoto(): Promise<{ filename: string; x: number; y: number; z: number; speed: number; blob: Blob | null } | null> {
+    if (this.phase !== "fly" && this.phase !== "menu" && this.phase !== "pause") return null;
+    if (this.takingPhoto) return null;
+    this.takingPhoto = true;
+    setTimeout(() => { this.takingPhoto = false; }, 260);
+
+    // Immediate realistic mechanical shutter sound
+    this.sound.shutter();
+
+    // Drone flight state is preserved without freeze or interruption
+    const d = this.drone;
+    const pos = d.p.clone();
+    const speedKmh = Math.round(d.speed * 3.6);
+    const now = new Date();
+    const pad = (n: number) => String(Math.floor(n)).padStart(2, "0");
+    const timeStr = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const filename = `NO_SIGNAL_${timeStr}_X${Math.round(pos.x)}_Z${Math.round(pos.z)}.png`;
+
+    const info = {
+      filename,
+      x: Math.round(pos.x),
+      y: Math.round(pos.y),
+      z: Math.round(pos.z),
+      speed: speedKmh,
+    };
+
+    // Unobtrusive in-flight notification
+    this.onPhotoSaved?.(info);
+
+    if (!this.photoRT) {
+      this.photoRT = new THREE.WebGLRenderTarget(1920, 1080, {
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        generateMipmaps: false,
+      });
+    }
+
+    // Geometry preservation: crop slightly if screen aspect ratio is not 16:9
+    const targetAspect = 1920 / 1080;
+    const screenAspect = this.cam.aspect;
+    let cropX = 1, cropY = 1;
+    if (screenAspect > targetAspect) {
+      cropX = targetAspect / screenAspect;
+    } else if (screenAspect < targetAspect) {
+      cropY = screenAspect / targetAspect;
+    }
+
+    const prevCropX = this.pipe.own.uCrop.value.x;
+    const prevCropY = this.pipe.own.uCrop.value.y;
+    const prevLensZ = this.pipe.own.uLens.value.z;
+    const prevResX = this.pipe.own.uRes.value.x;
+    const prevResY = this.pipe.own.uRes.value.y;
+
+    this.pipe.own.uCrop.value.set(cropX, cropY);
+    this.pipe.own.uLens.value.z = targetAspect;
+    this.pipe.own.uRes.value.set(1920, 1080);
+
+    const prevRT = this.r.getRenderTarget();
+    const eIdx = this.pipe.frame & 1;
+    const expTex = this.pipe.exp[eIdx]?.texture || null;
+
+    this.pipe.pass(this.pipe.m.fin, this.photoRT, {
+      tC: this.pipe.mb.texture,
+      tE: expTex,
+    });
+
+    if (!this.photoPixels) {
+      this.photoPixels = new Uint8Array(1920 * 1080 * 4);
+    }
+    this.r.readRenderTargetPixels(this.photoRT, 0, 0, 1920, 1080, this.photoPixels);
+
+    // Restore render target & pipeline uniforms
+    this.pipe.own.uCrop.value.set(prevCropX, prevCropY);
+    this.pipe.own.uLens.value.z = prevLensZ;
+    this.pipe.own.uRes.value.set(prevResX, prevResY);
+    this.r.setRenderTarget(prevRT);
+
+    // Asynchronous PNG encoding through 2D canvas without blocking flight loop
+    if (!this.photoCanvas) {
+      this.photoCanvas = document.createElement("canvas");
+      this.photoCanvas.width = 1920;
+      this.photoCanvas.height = 1080;
+    }
+    const ctx = this.photoCanvas.getContext("2d");
+    if (!ctx) return { ...info, blob: null };
+
+    const imgData = ctx.createImageData(1920, 1080);
+    const rowBytes = 1920 * 4;
+    for (let y = 0; y < 1080; y++) {
+      const srcY = 1079 - y;
+      imgData.data.set(
+        this.photoPixels.subarray(srcY * rowBytes, (srcY + 1) * rowBytes),
+        y * rowBytes
+      );
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    return new Promise((resolve) => {
+      this.photoCanvas!.toBlob((blob) => {
+        if (blob && typeof document !== "undefined") {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        }
+        resolve({ ...info, blob });
+      }, "image/png");
+    });
   }
   applyQuality(qid: QId) {
     this.o.quality = qid;
@@ -346,7 +489,7 @@ export class Game {
     const t = Math.tan((cam.fov * Math.PI) / 360), ro = 0.0052, mt = (d.mot[0] + d.mot[1] + d.mot[2] + d.mot[3]) / 4;
     P.uRs.value.set((w.y * ro) / (t * cam.aspect), (w.x * ro) / t, w.z * ro, d.crashed ? 0.2 : 0.25 + mt * 1.1 + d.wash * 2.4 + d.leaves * 2);
     P.uShut.value = Math.min(1.1, Math.max(0.42, 0.0098 / dt));
-    const baseFov = cam.aspect < 1 ? 104 : 88;
+    const baseFov = cam.aspect < 1 ? (this.o.fov + 16) : this.o.fov;
     const wantFov = baseFov + Math.min(7, d.speed * 0.18) * (d.mode === "acro" ? 1 : 0.6);
     cam.fov += (wantFov - cam.fov) * Math.min(1, dt * 3);
     this.render(dt);

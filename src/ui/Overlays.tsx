@@ -130,8 +130,8 @@ export function MainMenu({ gRef, onFly }: { gRef: React.RefObject<Game | null>; 
             <div className="flex items-center gap-1.5"><span className="kbd">МЫШЬ</span><span className="ml-1 text-[var(--ink-soft)]">курс</span></div>
             <div className="flex items-center gap-1.5"><span className="kbd">ПРОБЕЛ</span><span className="ml-1 text-[var(--ink-soft)]">вверх</span></div>
             <div className="flex items-center gap-1.5"><span className="kbd">SHIFT</span><span className="ml-1 text-[var(--ink-soft)]">форсаж</span></div>
+            <div className="flex items-center gap-1.5"><span className="kbd">F</span><span className="ml-1 text-[var(--ink-soft)]">фото</span></div>
             <div className="flex items-center gap-1.5"><span className="kbd">M</span><span className="ml-1 text-[var(--ink-soft)]">режим</span></div>
-            <div className="flex items-center gap-1.5"><span className="kbd">P</span><span className="ml-1 text-[var(--ink-soft)]">автопилот</span></div>
             <div className="flex items-center gap-1.5"><span className="kbd">ESC</span><span className="ml-1 text-[var(--ink-soft)]">пауза</span></div>
           </div>
         </div>
@@ -154,6 +154,8 @@ export function PauseMenu({ gRef, onResume, onMenu }: { gRef: React.RefObject<Ga
   const [qual, setQual] = useState<QId>(g.o.quality);
   const [sens, setSens] = useState(g.o.sens);
   const [lens, setLens] = useState(g.o.lens);
+  const [fov, setFov] = useState(g.o.fov ?? 88);
+  const [exposure, setExposure] = useState(g.o.exposure ?? 0.0);
   const [vol, setVol] = useState(g.o.volume);
   const [muted, setMuted] = useState(false);
 
@@ -189,6 +191,7 @@ export function PauseMenu({ gRef, onResume, onMenu }: { gRef: React.RefObject<Ga
 
             <div className="pt-4 label">ПОДСКАЗКИ ПО КЛАВИШАМ</div>
             <div className="mono text-[11px] leading-6 text-[var(--ink-soft)]">
+              <div><b className="text-[var(--ink)]">F</b> — фотоснимок 1920×1080 PNG</div>
               <div><b className="text-[var(--ink)]">P</b> — включить / отключить автопилот</div>
               <div><b className="text-[var(--ink)]">M</b> — сменить режим (Кино · Горизонт · Акро)</div>
               <div><b className="text-[var(--ink)]">H</b> — скрыть все приборы (чистое видео)</div>
@@ -213,6 +216,14 @@ export function PauseMenu({ gRef, onResume, onMenu }: { gRef: React.RefObject<Ga
                   <button key={id} className={qual === id ? "on" : ""} onClick={() => { setQual(id); g.setOpt({ quality: id }); }}>{l}</button>
                 ))}
               </div>
+            </div>
+            <div>
+              <div className="mono text-[11px] flex justify-between"><span>УГОЛ ОБЗОРА (FOV)</span><span className="text-[var(--amber)]">{Math.round(fov)}°</span></div>
+              <input type="range" min={70} max={110} step={1} value={fov} onChange={(e) => { const v = +e.target.value; setFov(v); g.setOpt({ fov: v }); }} />
+            </div>
+            <div>
+              <div className="mono text-[11px] flex justify-between"><span>ЭКСПОЗИЦИЯ КАМЕРЫ</span><span className="text-[var(--amber)]">{exposure === 0 ? "0.0 EV (СТАНДАРТ)" : `${exposure > 0 ? "+" : ""}${exposure.toFixed(1)} EV`}</span></div>
+              <input type="range" min={-2.0} max={2.0} step={0.1} value={exposure} onChange={(e) => { const v = +e.target.value; setExposure(v); g.setOpt({ exposure: v }); }} />
             </div>
             <div>
               <div className="mono text-[11px] flex justify-between"><span>ЧУВСТВИТЕЛЬНОСТЬ МЫШИ</span><span className="text-[var(--amber)]">{sens.toFixed(2)}</span></div>
