@@ -90,10 +90,10 @@ vec3 shade(vec3 a, vec3 N, vec3 V, float r, float ao, float sh, vec3 E){
 // Foliage: two-sided diffuse wrap, AO-shaded canopy ambient, directional forward-scatter translucency, waxy needle specular
 vec3 leaf(vec3 a, vec3 N, vec3 V, float ao, float sh, float tr){
   float nl=dot(N,uSunDir);
-  float wrap=sat((nl+.24)/1.24);
+  float wrap=sat((nl+.3)/1.3);
   float sunReach = sh * mix(.18, 1., ao);
   vec3 col = a * uSunCol * wrap * sunReach * .85;
-  col += a * irr(N) * (ao*ao*.8 + ao*.2);
+  col += a * irr(N) * (ao*ao*.62 + ao*.38);
   float fwd = pow(max(dot(-V,uSunDir),0.), 4.5);
   float back = max(-nl, 0.);
   col += a * vec3(1.1,1.25,.45) * uSunCol * sunReach * tr * (fwd*.15 + back*.025);
@@ -112,18 +112,21 @@ void roadSurf(float rd,float al,vec2 dx,vec2 dy,float dist,inout vec3 c,inout ve
   vec3 a=toLin(textureGrad(uMC,vec3(uv*.390625,7.),dx*.390625,dy*.390625).rgb), m=textureGrad(uMN,vec3(uv*.390625,7.),dx*.390625,dy*.390625).rgb;
   m.xy=m.xy*2.-1.;
   float an=dot(a,vec3(.333)); a=mix(a,vec3(an),0.18)*mix(.78,1.12,w2.g)*vec3(1.02,1.,0.99);
+  // longitudinal traffic grime & patch repairs break the tiling rhythm
+  a*=1.-.12*smoothstep(.55,.9,texture(uNoise,vec2(rd*.06,al*.004)).g);
+  a*= .93+.13*texture(uNoise,vec2(al*.013,rd*.11)).r;
   float ad=abs(rd);
   // tyre tracks (slightly smoother, darker lanes)
   a*=1.-.13*(1.-smoothstep(.15,.8,abs(ad-1.45)))+.03*w.b;
-  // faded paint markings
+  // faded paint markings (heavily worn, chipped by aggregate noise)
   float mk=(1.-smoothstep(.05,.075,ad))*step(fract(al/9.),.36)+(1.-smoothstep(.045,.07,abs(ad-3.05)));
-  mk*=smoothstep(.42,.68,w.r*.7+w2.b*.4);
-  a=mix(a,vec3(.42,.41,.38),sat(mk)*.62);
+  mk*=smoothstep(.5,.78,w.r*.7+w2.b*.4)*smoothstep(.35,.75,texture(uNoise,uv*1.7).g);
+  a=mix(a,vec3(.40,.395,.36),sat(mk)*.5);
   // small real puddles in ruts, damp sheen elsewhere
   float pd=smoothstep(.64,.77,w2.r*.7+w.g*.36)*uWet*(1.-smoothstep(3.3,4.5,ad))*smoothstep(.35,.8,texture(uNoise,uv/3.7).b);
-  a*=1.-.52*max(pd,uWet*.28);
-  n.xy*=mix(1.,.12,pd); n.xy*=mix(1.,.55,uWet*(1.-pd));
-  c=mix(c,a,k); n=mix(n,normalize(vec3(n.x,n.y,1.)),k); r=mix(r,mix(.88-.18*uWet,.14,pd),k);
+  a*=1.-.34*max(pd,uWet*.18);
+  n.xy*=mix(1.,.3,pd); n.xy*=mix(1.,.55,uWet*(1.-pd));
+  c=mix(c,a,k); n=mix(n,normalize(vec3(n.x,n.y,1.)),k); r=mix(r,mix(.88-.18*uWet,.24,pd),k);
 }
 `;
 
@@ -149,11 +152,11 @@ void main(){
   float hw=vX.z*6.375-2.;
   // Base forest litter: humus and brown needles (dark, physical albedo)
   {vec3 c,n; float a=smoothstep(.35,.68,n2.r*.55+n1.g*.5);
-   if(a<.5){tx(2.,.44,c,n); gC=c*vec3(.64,.8,.46);}else{tx(1.,.42,c,n); gC=c*vec3(.64,.66,.52);}
+   if(a<.5){tx(2.,.44,c,n); gC=c*vec3(.56,.7,.42);}else{tx(1.,.42,c,n); gC=c*vec3(.58,.6,.48);}
    gN=n; gH=n.z*.55+.3; gR=.95;}
   // Moss carpet — olive moss on mossy ground texture (L=2 forrest_ground_01), not bright yellow
   float mossW = smoothstep(.22,.58,n1.r*.45+n2.b*.5+(F-.35)*.55);
-  add(2., mossW*.98, .45, mix(vec3(.42,.6,.28),vec3(.5,.68,.32),n3.r), .97);
+  add(2., mossW*.98, .45, mix(vec3(.35,.48,.25),vec3(.42,.54,.29),n3.r), .97);
   // Needle duff & mud patches (desaturate autumn leaves L0 away from orange)
   {vec3 c,n; tx(0.,.45,c,n); float l=dot(c,vec3(.33)); c=mix(c,vec3(l)*vec3(1.12,1.,.88),.6);
    float dw=smoothstep(.62,.8,n1.b*.6+n2.g*.4)*(1.-F*.3)*.55;
@@ -239,16 +242,19 @@ void main(){
  float sway=(q.y+H*.5)/H;w.xz+=uWind.xy*uWind.z*sway*sway*(.12+.07*sin(uTime*1.1+iB.w*6.28+dot(base.xz,vec2(.05))));
  vec3 wp=ce+w;vP=vec4(wp,dist);vI=vec4(iB.z,iB.w,T.w*sc,base.y);vL=vec3(cs,sn,(q.y+H*.5)/H);vCC=ce;
  vH = clamp((q.y+H*.5)/H, 0., 1.);
- bool kill=${sh ? "false" : "dist<uNear.y||(dist>540.&&iB.w>mix(1.,uFarKeep,clamp((dist-540.)/700.,0.,1.)))"};
+ bool kill=${sh ? "false" : "dist<uNear.y*.72||(dist>540.&&iB.w>mix(1.,uFarKeep,clamp((dist-540.)/700.,0.,1.)))"};
  gl_Position=kill?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(wp,1.);
 }`;
 const IMP_S = /* glsl */ `
 uniform sampler2DArray uTC,uTN; in vec2 vA,vB,vC; flat in vec4 vF,vG; in vec4 vP; flat in vec4 vI; flat in vec3 vW; in vec3 vL; in float vH; in vec3 vCC;
 vec4 fr(vec2 uv,vec2 f){vec2 c=clamp(uv,.004,.996);vec4 t=texture(uTC,vec3((f+c)*.125,vG.z));t.a*=step(abs(uv.x-.5),.5)*step(abs(uv.y-.5),.5);return t;}
 `;
-const IMP_F = /* glsl */ `${COMMON}${IMP_S} out vec4 o;
+const IMP_F = /* glsl */ `${COMMON}${IMP_S} uniform vec2 uNear; out vec4 o;
 void main(){
  float nz=ign(gl_FragCoord.xy);
+ // LOD crossfade: impostor dissolves out as the detailed model fades in
+ float fade=smoothstep(uNear.y*.72,uNear.y*1.28,vP.w);
+ if(nz>=fade)discard;
  vec4 a=fr(vA,vF.xy),b=fr(vB,vF.zw),c=fr(vC,vG.xy);
  float A=a.a*vW.x+b.a*vW.y+c.a*vW.z;
  if(A<.3)discard;
@@ -261,12 +267,12 @@ void main(){
  vec3 off = (vP.xyz - vCC); off.y *= 1.35;
  vec3 sph = normalize(off + normalize(V)*1.6 + vec3(0., 1.2, 0.));
  n = normalize(mix(normalize(n+vec3(1e-4)), sph, .55));
- al*=mix(vec3(.26,.36,.24),vec3(.46,.54,.35),vI.x);
- float fa = mix(.3, 1., smoothstep(.06,.85,vH)) * (.7+.3*A);
- vec3 cnW=normalize(normalize(vP.xyz-vCC)+vec3(0.,.5,0.));
- float cSun=sat(dot(cnW,uSunDir)*1.2+.28);
- float sh = vP.w<450.?shadowAt(vP.xyz, vec3(0.,1.,0.), nz, 4):1.;
- sh *= mix(.14, 1., cSun) * mix(.55, 1., smoothstep(.1,.85,vH));
+  al*=mix(vec3(.35,.45,.31),vec3(.53,.59,.41),vI.x);
+  float fa = mix(.3, 1., smoothstep(.06,.85,vH)) * (.7+.3*A);
+  vec3 cnW=normalize(normalize(vP.xyz-vCC)+vec3(0.,.5,0.));
+  float cSun=sat(dot(cnW,uSunDir)*1.2+.28);
+  float sh = vP.w<450.?shadowAt(vP.xyz, vec3(0.,1.,0.), nz, 4):1.;
+  sh *= mix(.24, 1., cSun) * mix(.55, 1., smoothstep(.1,.85,vH));
  o=vec4(leaf(al,n,V,fa,sh,.5),1.);
 }`;
 const IMP_SH = /* glsl */ `precision highp float;precision highp sampler2DArray;${IMP_S} void main(){vec4 a=fr(vA,vF.xy),b=fr(vB,vF.zw),c=fr(vC,vG.xy);if(a.a*vW.x+b.a*vW.y+c.a*vW.z<.3)discard;}`;
@@ -291,7 +297,10 @@ void main(){float c=cos(iB.x),s=sin(iB.x);vec3 p=position,n=normal.xyz;float fx=
 const TREE_F = /* glsl */ `${COMMON}${TBN}
 uniform sampler2D uCC,uCN; uniform sampler2DArray uOC,uON; uniform vec2 uNear;
 in vec3 vP,vN,vC; in vec2 vU; in vec4 vX; flat in vec2 vT; in float vD; in float vAO; out vec4 o;
-void main(){float nz=ign(gl_FragCoord.xy);if(vD>uNear.y)discard;
+void main(){float nz=ign(gl_FragCoord.xy);
+ // LOD crossfade: detailed model dissolves out as the impostor fades in
+ float fade=1.-smoothstep(uNear.y*.72,uNear.y*1.28,vD);
+ if(vD>uNear.y*1.28||nz>=fade)discard;
  float L=floor(vX.y*255.+.5);vec3 V=normalize(uCam-vP),N=normalize(vN),al;float tr,ao=vAO;
  float fa=mix(.3,1.,smoothstep(.08,.88,vX.z));
  if(L>200.){
@@ -303,12 +312,12 @@ void main(){float nz=ign(gl_FragCoord.xy);if(vD>uNear.y)discard;
   if(dot(nm,V)<-.15) nm=normalize(nm+V*.7);
   vec3 cn=normalize(normalize(vC)+vec3(0.,.35,0.));
   N=normalize(mix(nm,cn,.34));
-  al=toLin(t.rgb)*mix(vec3(.46,.56,.4),vec3(.66,.72,.5),vT.x);
-  tr=.8;
-  float sh=shadowAt(vP,N,nz,6);
-  vec3 cnV=normalize(vC);
-  float crownSun=sat(dot(cnV,uSunDir)*1.15+.32);
-  sh*=mix(.16,1.,crownSun);
+   al=toLin(t.rgb)*mix(vec3(.52,.60,.44),vec3(.68,.72,.52),vT.x);
+   tr=.8;
+   float sh=shadowAt(vP,N,nz,6);
+   vec3 cnV=normalize(vC);
+   float crownSun=sat(dot(cnV,uSunDir)*1.15+.32);
+   sh*=mix(.25,1.,crownSun);
   o=vec4(leaf(al,N,V,ao*fa,sh,tr),1.);
  } else {
   al=toLin(texture(uOC,vec3(vU,L)).rgb);
@@ -316,8 +325,8 @@ void main(){float nz=ign(gl_FragCoord.xy);if(vD>uNear.y)discard;
   N=normalize(cotan(N,vP,vU)*(vec3(m.xy*1.85, max(m.z,.45))));
   float bk=1.-smoothstep(.0,.2,vX.z);
   float mossB=bk*smoothstep(.3,.75,texture(uNoise,vP.xz*.7).r);
-  al=mix(al,vec3(.035,.048,.016),mossB*.65);
-  al*=mix(vec3(.4,.34,.28),vec3(.56,.5,.43),vX.z);
+   al=mix(al,vec3(.035,.048,.016),mossB*.65);
+   al*=mix(vec3(.47,.41,.34),vec3(.61,.55,.47),vX.z);
   ao = clamp(vX.x*mix(.65,1.,smoothstep(.0,.35,vX.z)),.1,1.);
   float sh=shadowAt(vP,N,nz,8);
   o=vec4(shade(al,N,V,.88,ao,sh,irr(N)),1.);
@@ -402,13 +411,13 @@ void main(){
  // Outward fan normal (radial from tuft centre + up) -> real 3D cushion shading, not flat curtain
  vec3 sideDir=normalize(cross(vT, vec3(0.,1.,0.)));
  vec3 N=normalize(vec3(0.,.78,0.) + vT*(vCard.x*2.-1.)*.6 + sideDir*.22);
- vec4 n1=texture(uNoise, vP.xz/85.);
- vec3 ground=toLin(texture(uMC, vec3(vP.xz*.55, 2.)).rgb)*vec3(.5,.66,.3);
- vec3 blade=toLin(t.rgb)*vec3(1.32,1.38,1.05);
- vec3 a=mix(ground, blade, .8)*mix(vec3(.88,.94,.76), vec3(1.04,1.0,.8), sat(n1.b*.6+vC.y*.3-.12));
- float rootAO=mix(.68, 1.0, smoothstep(0.,.8,h));
- float sh=shadowAt(vP, vec3(0.,1.,0.), ign(gl_FragCoord.xy)*.3, 4);
- o=vec4(leaf(a,N,V,rootAO,sh,1.05*h),1.);
+  vec4 n1=texture(uNoise, vP.xz/85.);
+  vec3 ground=toLin(texture(uMC, vec3(vP.xz*.55, 2.)).rgb)*vec3(.46,.58,.28);
+  vec3 blade=toLin(t.rgb)*vec3(1.08,1.12,.97);
+  vec3 a=mix(ground, blade, .78)*mix(vec3(.9,.95,.8), vec3(1.02,.99,.84), sat(n1.b*.6+vC.y*.3-.12));
+  float rootAO=mix(.68, 1.0, smoothstep(0.,.8,h));
+  float sh=shadowAt(vP, vec3(0.,1.,0.), ign(gl_FragCoord.xy)*.3, 4);
+  o=vec4(leaf(a,N,V,rootAO,sh,.72*h),1.);
 }`;
 
 /* ------------------------------------------------------------- structures */
@@ -515,7 +524,8 @@ void main(){
      vec3 c=toLin(texture(uMC,vec3(uv,16.)).rgb), m=texture(uMN,vec3(uv,16.)).xyz;
      float l=lum(c);
      a=inner? vec3(l*1.85,l*1.2,l*0.68) : vec3(l*1.12, l*1.06, l*0.98);
-     float rowY=fract(LP.y/0.235); a*=0.72+0.28*smoothstep(0.,.22,rowY)*smoothstep(0.,.2,1.-rowY);
+      float rowY=fract(LP.y/0.235); a*=0.72+0.28*smoothstep(0.,.22,rowY)*smoothstep(0.,.2,1.-rowY);
+      a*=.9+.17*fract(sin(floor(LP.y/0.235)*12.9898)*43758.5453); // per-log course variation
      Nn=normalize(cotan(N,vP,uv)*vec3((m.x*2.-1.)*0.35,(m.y*2.-1.)*0.45,1.));
      rL=.88;
    } else if(L<32.5){ // M_PLANK weathered grey-brown boards
@@ -589,16 +599,19 @@ void main(){
    if(L>54.5&&L<55.5){ // 55 M_PORCELAIN old enamelware
      a=vec3(.36,.35,.32)*(.7+.5*w3.b); rL=.38;
    }
-   vec3 E=irr(Nn);
-   o=vec4(shade(a,Nn,V,rL,ao,shL,E),1.); return;
- }
- float s=1./3.0;
+    // Patchy sun-greying & damp variation across boards/logs (kills flat CG uniformity)
+    a *= .86+.24*w2.g;
+    a = mix(a, a*vec3(.94,.97,1.03), .3);
+    vec3 E=irr(Nn);
+    o=vec4(shade(a,Nn,V,rL,ao,shL,E),1.); return;
+  }
+  float s=1./3.0;
  vec3 tint=vec3(1.);
- if(L<9.5){s=1./3.4;tint=vec3(.88,.88,.86);} // dirty concrete
- else if(L<10.5){s=1./3.2;tint=vec3(.86,.85,.83);} // wall concrete 006
- else if(L<11.5){s=1./3.8;tint=vec3(.82,.83,.82);} // board concrete
- else if(L<12.5){s=1./3.1;tint=vec3(1.05,1.02,.97);} // worn plaster
- else if(L<13.5){s=1./2.2;tint=vec3(1.25,1.16,1.06);} // brick
+  if(L<9.5){s=1./3.4;tint=vec3(.8,.8,.78);} // dirty concrete
+  else if(L<10.5){s=1./3.2;tint=vec3(.79,.78,.76);} // wall concrete 006
+  else if(L<11.5){s=1./3.8;tint=vec3(.76,.77,.76);} // board concrete
+  else if(L<12.5){s=1./3.1;tint=vec3(.97,.94,.89);} // worn plaster
+  else if(L<13.5){s=1./2.2;tint=vec3(1.12,1.05,.97);} // brick
  else if(L<14.5){s=1./4.2;tint=vec3(1.05,1.04,1.0);} // floor
  else{s=1./2.6;tint=vec3(.62,.63,.62);r=.48;} // corrugated iron
  vec2 uv=q*s;
@@ -610,15 +623,20 @@ void main(){
  a=c0*tint;
  Nn=normalize(cotan(N,vP,uv)*vec3(m.x*1.05,m.y*1.05,1.) + normalize(Tw)*md.x*.28*det + normalize(Bw)*md.y*.28*det);
  if(L>14.5) Nn=normalize(cotan(N,vP,uv)*vec3(m.x*.9,m.y*.9,1.));
- // Brick mortar contrast and slightly cooler mortar tint
- if(L>12.5&&L<13.5){float lum0=dot(a,vec3(.333));a=mix(a,vec3(lum0*.95),smoothstep(.42,.3,lum0)*.35);}
- // Subtle weathering (never harsh muddy smears)
- float st=texture(uNoise,vec2(q.x*.16,q.y*.018)).r*.6+w1.r*.4;
- a*=mix(1.,mix(.78,1.08,st),(1.-up)*.5);
- a*=mix(vec3(1.),mix(vec3(.82,.83,.82),vec3(1.07),smoothstep(.25,.75,w2.r)),.6);
- // Moss & dampness at ground line
- float lo=(1.-smoothstep(0.,1.2,vO.y+w1.r*.9-.2))*(1.-up);
- a=mix(a,a*vec3(.62,.74,.42),lo*.38);
+  // Brick mortar contrast and slightly cooler mortar tint
+  if(L>12.5&&L<13.5){float lum0=dot(a,vec3(.333));a=mix(a,vec3(lum0*.95),smoothstep(.42,.3,lum0)*.45);}
+  // Subtle weathering (never harsh muddy smears)
+  float st=texture(uNoise,vec2(q.x*.16,q.y*.018)).r*.6+w1.r*.4;
+  a*=mix(1.,mix(.78,1.08,st),(1.-up)*.5);
+  a*=mix(vec3(1.),mix(vec3(.82,.83,.82),vec3(1.07),smoothstep(.25,.75,w2.r)),.6);
+  // Rain streaks running down walls + rust bleed on corrugated iron
+  float streak=smoothstep(.55,.9,texture(uNoise,vec2(q.x*.5,q.y*.03)).g);
+  a*=1.-.2*streak*(1.-up);
+  if(L>14.5){float rust=smoothstep(.58,.85,w1.g*.6+w3.r*.4);a=mix(a,vec3(.15,.055,.022),rust*.55);r=mix(r,.85,rust);}
+  // Dirt splash & moss at ground line (grounds the walls into the soil)
+  float lo=(1.-smoothstep(0.,1.7,vO.y+w1.r*.9-.2))*(1.-up);
+  a=mix(a,a*vec3(.45,.4,.3),lo*.3);
+  a=mix(a,a*vec3(.62,.74,.42),lo*.34);
  if(up>.01){
   float ms=smoothstep(.6,.8,w1.r*.45+w2.b*.45+ao*.1)*up*smoothstep(.3,.8,ao)*.55;
   if(ms>.01){vec3 mc=toLin(texture(uMC,vec3(q*.34,2.)).rgb);a=mix(a,mc*vec3(.75,1.,.5),ms*.85);Nn=normalize(mix(Nn,N,.4));}
@@ -627,10 +645,10 @@ void main(){
   r=mix(r,mix(.86,.12,pd),up*uWet);a*=1.-.3*pd;
  }
  float sh=shadowAt(vP,N,nz,8);
- // Interior ambient: sky enters from above on floors/walls, warm floor bounce lights ceilings & lower walls
- vec3 skyPart = uSkyAmb*(.42 + .42*max(N.y,0.)) + uSunAmb*max(dot(N,uSunDir),.0);
- vec3 flBounce = uBounce*(3.4 + 2.0*(1.-max(N.y,0.)));
- vec3 E = mix(uBounce*1.5, skyPart, clamp(N.y*.5+.5,0.,1.)) + flBounce*.75;
+  // Interior ambient: sky enters from above on floors/walls, warm floor bounce lights ceilings & lower walls
+  vec3 skyPart = uSkyAmb*(.3 + .55*max(N.y,0.)) + uSunAmb*max(dot(N,uSunDir),.0);
+  vec3 flBounce = uBounce*(2.1 + 1.3*(1.-max(N.y,0.)));
+  vec3 E = mix(uBounce*.9, skyPart, clamp(N.y*.5+.5,0.,1.)) + flBounce*.6;
  float shA = shadowAt(vP,N,nz,8);
  vec3 col=shade(a,Nn,V,r,ao,sh,E);
  o=vec4(col,1.);

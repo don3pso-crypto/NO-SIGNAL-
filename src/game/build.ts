@@ -499,15 +499,18 @@ export function buildBridge(i: number, k: number): (Built & { ox: number }) | nu
       I(W - 0.3, 0.75, W, 0.75, M_CONC, 245);
       I(W, 0.75, W, -0.55, M_BOARD, 225);
       I(W, -0.55, 3.1, -0.75, M_BOARD, 70);
-      I(3.1, -0.75, 2.7, -2.1, M_BOARD, 95);
+      // deep edge beam / skirt: reaches down to meet the approach embankment
+      // so the deck never visually floats above the terrain at the junction
+      I(3.1, -0.75, 2.9, -3.4, M_BOARD, 95);
+      I(2.9, -3.4, 2.7, -3.9, M_BOARD, 60);
       // inner parapet
       const A = s > 0 ? [W - 0.3, 0, W - 0.3, 0.75] : [-(W - 0.3), 0.75, -(W - 0.3), 0];
       strip(A[0], A[1], A[2], A[3], M_CONC, 210);
     }
-    strip(2.7, -2.1, -2.7, -2.1, M_BOARD, 48);
+    strip(2.7, -3.9, -2.7, -3.9, M_BOARD, 48);
     const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, my = (y0 + y1) / 2, dir = Math.atan2(x1 - x0, z1 - z0), L = Math.hypot(x1 - x0, ST) / 2 + 0.3;
     const sl = Math.abs(y1 - y0) / 2;
-    coll.push({ x: mx, y: my, z: mz, c: Math.cos(dir), s: Math.sin(dir), r: 8, b: new Float32Array([-W, -0.7 - sl, -L, W, 0.02 + sl * 0.2, L, -2.8, -2.1, -L, 2.8, -0.6, L, W - 0.3, 0, -L, W, 0.8, L, -W, 0, -L, -W + 0.3, 0.8, L]) });
+    coll.push({ x: mx, y: my, z: mz, c: Math.cos(dir), s: Math.sin(dir), r: 8, b: new Float32Array([-W, -0.7 - sl, -L, W, 0.02 + sl * 0.2, L, -2.8, -3.9, -L, 2.8, -0.6, L, W - 0.3, 0, -L, W, 0.8, L, -W, 0, -L, -W + 0.3, 0.8, L]) });
     // piers
     const gq = Math.floor(z0 / ST);
     if (((gq % 4) + 4) % 4 === 0) {
@@ -528,6 +531,33 @@ export function buildBridge(i: number, k: number): (Built & { ox: number }) | nu
         coll.push({ x: mx, y: 0, z: mz, c: co, s: si, r: Math.max(20, topY + 6), b: new Float32Array([-2.1, g, -0.75, 2.1, topY - 1.5, 0.75, -3.2, topY - 1.5, -0.85, 3.2, topY, 0.85]) });
       }
     }
+  }
+  // Abutments: solid concrete seats at the bridge ends anchor the deck to the
+  // approach embankment so the span never reads as floating. Detected at every
+  // on/off transition of the deck segments (incl. tile boundaries via dh probe).
+  const abut = (z: number) => {
+    const x = roadX(i, z), y = roadH(i, z) + 0.02;
+    natural(x, z, o);
+    const gy = Math.min(o.h, y - 1.5) - 1.2; // down into the embankment
+    const s = (roadX(i, z + 3) - roadX(i, z - 3)) / 6, l = Math.hypot(1, s);
+    const px = 1 / l, pz = -s / l, hw = 5.6, hl = 2.2;
+    const c4 = [[-hw, -hl], [hw, -hl], [hw, hl], [-hw, hl]];
+    const v = b.p.length / 3;
+    for (const [lx] of c4) { b.p.push(x - ox + px * lx, y, z - Z0 + pz * lx); b.n.push(0, 127, 0, 0); b.a.push(200, M_CONC, 128, 128); }
+    for (const [lx] of c4) { b.p.push(x - ox + px * lx, gy, z - Z0 + pz * lx); b.n.push(0, 127, 0, 0); b.a.push(120, M_CONC, 128, 128); }
+    b.i.push(v, v + 1, v + 2, v, v + 2, v + 3, v + 4, v + 6, v + 5, v + 4, v + 7, v + 6);
+    // side faces
+    for (let k = 0; k < 4; k++) {
+      const k2 = (k + 1) % 4, A = v + k, Bv = v + k2, C = v + 4 + k2, D = v + 4 + k;
+      b.i.push(A, C, Bv, A, D, C);
+    }
+    coll.push({ x, y: gy, z, c: Math.cos(Math.atan2(px, pz)), s: Math.sin(Math.atan2(px, pz)), r: 9, b: new Float32Array([-hw, 0, -hl, hw, y - gy, hl]) });
+  };
+  for (let q = 0; q < n; q++) {
+    const prevOn = q > 0 ? on[q - 1] : dh(Z0 - ST) > 3;
+    const nextOn = q < n - 1 ? on[q + 1] : dh(Z0 + BR_TILE + ST) > 3;
+    if (on[q] && !prevOn) abut(Z0 + q * ST);
+    if (on[q] && !nextOn) abut(Z0 + (q + 1) * ST);
   }
   return { mesh: b.mesh(), coll, ox };
 }

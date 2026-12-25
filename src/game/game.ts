@@ -192,14 +192,14 @@ export class Game {
     U.uSkyRot.value = origAz - newAz;
     // Ambient sky from measured HDRI SH: zenith radiance (mean linear E/PI on up-facing normals)
     const L0 = [s.sh[0][0], s.sh[0][1], s.sh[0][2]];
-    const kA = 0.082 * e.amb; // sky ambient scaled from measured HDRI (sky stays well below direct sun)
-    const skyAmb = [L0[0] * kA * 0.93, L0[1] * kA * 1.0, L0[2] * kA * 1.12];
+    const kA = 0.105 * e.amb; // sky ambient scaled from measured HDRI (sky stays well below direct sun)
+    const skyAmb = [L0[0] * kA * 0.9, L0[1] * kA * 1.0, L0[2] * kA * 1.16];
     U.uSkyAmb.value.set(skyAmb[0], skyAmb[1], skyAmb[2]);
     U.uSH.value.forEach((v: THREE.Vector3) => v.set(0, 0, 0));
     // Warm earth / moss bounce for down-facing surfaces (dark forest floor)
-    U.uBounce.value.set(L0[0] * 0.048, L0[1] * 0.04, L0[2] * 0.026);
+    U.uBounce.value.set(L0[0] * 0.055, L0[1] * 0.045, L0[2] * 0.028);
     // Subtle directional lobe from the bright cloud bank (soft diffuse sun halo)
-    U.uSunAmb.value.set(e.sun[0] * 0.045, e.sun[1] * 0.045, e.sun[2] * 0.045);
+    U.uSunAmb.value.set(e.sun[0] * 0.055, e.sun[1] * 0.055, e.sun[2] * 0.055);
     U.uShOn.value = 1;
     U.uWet.value = e.wet;
     U.uWind.value.z = e.wind;

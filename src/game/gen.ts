@@ -303,7 +303,9 @@ export function natural(x: number, z: number, o: Smp): Smp {
     const s = (roadX(i, z + 3) - roadX(i, z - 3)) / 6;
     rd /= Math.sqrt(1 + s * s);
     const H = roadH(i, z), dh = H - h, a = Math.abs(rd);
-    const br = ss(4.2, 7.5, dh) * (1 - bog * 0.9);
+    // Bridge factor: wider transition so the embankment slopes down gradually
+    // from the deck instead of dropping abruptly (deck/terrain junction fix).
+    const br = ss(4.2, 9.5, dh) * (1 - bog * 0.9);
     o.br = br;
     const shoulder = 11 + Math.abs(dh) * (bog > 0.25 ? 3.2 : 1.8);
     const w = (1 - ss(4.6, shoulder, a)) * (1 - br);
@@ -771,26 +773,32 @@ export function treeTile(tx: number, tz: number): Float32Array {
       const keep = rnd(gi, gj, 3);
       if (keep > 0.93) continue;
       sample(x, z, o);
-      if (keep > o.f * 1.06 || o.h < 1) continue;
+      // Natural clumping: low-frequency noise groups trees into stands with
+      // gaps between them instead of an even grid (forest structure fix).
+      const clump = gn(x / 58 + 21.3, z / 58 - 9.7) * 0.62 + gn(x / 19 - 4.1, z / 19 + 6.8) * 0.38;
+      const dens = o.f * (0.55 + 0.85 * ss(-0.25, 0.45, clump));
+      if (keep > dens * 1.06 || o.h < 1) continue;
       if (o.inHouse > 0.5 || (o.dirt > 0.35)) continue;
       const h = o.h, f = o.f;
       const gx = heightAt(x + 1.6, z) - h, gz = heightAt(x, z + 1.6) - h;
       if (gx * gx + gz * gz > 2.8) continue;
       const pf = 0.5 + 0.95 * gn(x / 410 + 7.7, z / 410 - 3.1);
       const r2 = rnd(gi, gj, 4), r3 = rnd(gi, gj, 5), r4 = rnd(gi, gj, 6), r5 = rnd(gi, gj, 7);
+      // Age structure: young regeneration fills gaps, mature trees dominate stands.
+      const young = ss(0.1, 0.55, gn(x / 130 - 8.2, z / 130 + 3.9)) * (1 - f * 0.4);
       let type: number, sc: number;
       if (o.bog > 0.35 && r2 < 0.65) {
         type = r4 < 0.7 ? 7 : 6; // stunted bog pines
         sc = 0.28 + r5 * 0.42;
-      } else if (r2 < (f < 0.42 ? 0.55 : 0.14)) {
-        type = r4 < 0.55 ? 6 : 7;
-        sc = 0.45 + r5 * 0.7;
+      } else if (r2 < young * 0.5 + (f < 0.42 ? 0.3 : 0.08)) {
+        type = r4 < 0.55 ? 6 : 7; // saplings / undergrowth
+        sc = 0.32 + r5 * 0.55;
       } else if (r3 < pf) {
         type = r4 < 0.42 ? 3 : r4 < 0.72 ? 5 : 4;
-        sc = 0.86 + r5 * 0.4;
+        sc = 0.8 + r5 * 0.55; // wide mature range incl. veterans
       } else {
         type = r4 < 0.52 ? 0 : r4 < 0.86 ? 1 : 2;
-        sc = 0.92 + r5 * 0.45;
+        sc = 0.85 + r5 * 0.6;
       }
       out.push(x - tx * TREE_TILE, h - 0.12, z - tz * TREE_TILE, sc, rnd(gi, gj, 8) * 6.2832, type, rnd(gi, gj, 9), rnd(gi, gj, 10));
     }

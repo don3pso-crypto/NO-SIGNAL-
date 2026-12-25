@@ -29,14 +29,14 @@ export const VARIANT_A: Env = {
   name: "Туман",
   note: "утро, солнце пробивается сквозь дымку",
   // Direct sunlight irradiance multiplier (warm morning light breaking through mist)
-  sun: [6.6, 5.85, 4.65],
+  sun: [7.3, 6.3, 4.9],
   // Soft disc halo for the misty HDRI sky
   disc: [1.0, 0.95, 0.85, 1.6],
   // Height fog: ground density, scale height (m), far haze extinction, fog bottom height
-  fog: [0.0062, 58, 0.0005, 8],
-  fogSun: 0.055,
+  fog: [0.0044, 64, 0.00036, 8],
+  fogSun: 0.05,
   hg: 0.66,
-  tint: [0.96, 0.98, 1.0],
+  tint: [0.94, 0.97, 1.02],
   wet: 0.85,
   wind: 0.68,
   amb: 1.0,

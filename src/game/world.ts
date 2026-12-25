@@ -457,7 +457,8 @@ export class World {
 
   /* ----------------------------------------------------------- instances */
   nearTrees() {
-    const R = this.q.near * 1.06 + 3;
+    // detailed instances must cover the impostor crossfade band (near + 35%)
+    const R = this.q.near * 1.45 + 3;
     this.nearT.forEach((b) => b.begin());
     const a = Math.floor(this.cx / TREE_TILE), b = Math.floor(this.cz / TREE_TILE);
     for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {

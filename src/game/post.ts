@@ -68,7 +68,7 @@ const COMP_F = /* glsl */ `${COMMON} in vec2 vUv; out vec4 o; ${CAMFN}
 uniform sampler2D tC,tD,tA,tW; uniform mat4 uVP; uniform vec3 uFwd; uniform vec2 uHalf; uniform vec4 uFog; uniform vec3 uFogSun,uFogTint; uniform float uHG;
 float tau(float y,float dy,float t,float D){float a=D*exp(-max(y-uFog.w,-8.)/uFog.y),k=clamp(dy*t/uFog.y,-30.,60.);return a*t*(abs(k)>1e-3?(1.-exp(-k))/k:1.-.5*k);}
 float hg(float c,float g){float q=1.+g*g-2.*g*c;return (1.-g*g)/(4.*3.14159*q*sqrt(q));}
-vec3 fogSky(vec3 d){vec3 h=normalize(vec3(d.x,max(d.y*.22,.03),d.z));vec3 s=skyTex(h,2.6);return s*.64*uFogTint + uSkyAmb*.18;}
+vec3 fogSky(vec3 d){vec3 h=normalize(vec3(d.x,max(d.y*.22,.03),d.z));vec3 s=skyTex(h,2.6);return s*.88*uFogTint + uSkyAmb*.08;}
 vec4 ssr(vec3 p,vec3 r,float j){float st=.7,t=.25+j*st;for(int i=0;i<SSR_N;i++){vec4 c=uVP*vec4(p+r*t,1.);if(c.w<.1)break;vec2 u=c.xy/c.w*.5+.5;if(u.x<0.||u.y<0.||u.x>1.||u.y>1.)break;float dz=c.w-lz(textureLod(tD,u,0.).r);
   if(dz>0.&&dz<st*2.+.6){float a=t-st,b=t;for(int k=0;k<4;k++){float m=(a+b)*.5;c=uVP*vec4(p+r*m,1.);u=c.xy/c.w*.5+.5;if(c.w-lz(textureLod(tD,u,0.).r)>0.)b=m;else a=m;}vec2 e=smoothstep(vec2(0.),vec2(.08),u)*smoothstep(vec2(0.),vec2(.08),1.-u);return vec4(textureLod(tC,u,0.).rgb,e.x*e.y*b);}
   t+=st;st*=SSR_G;}return vec4(0.);}
@@ -107,9 +107,15 @@ void main(){
       vec3 ab=exp(-th*vec3(.7,.52,.66));
       vec3 deep=irr(vec3(0.,1.,0.))*vec3(.018,.03,.022)+uSunCol*sv*vec3(.004,.008,.004);
       bc=bc*ab*.85+deep*(1.-ab);
+      // wet shoreline: brighten the last few cm of depth (damp sand / shore film)
+      float shore=smoothstep(.35,.02,th);
+      bc=mix(bc,bc*vec3(1.12,1.1,1.04)+vec3(.012,.012,.01),shore*.5);
       vec3 R=reflect(dir,N); R.y=max(R.y,.004); R=normalize(R);
       float nv=sat(dot(-dir,N)), F=.02+.98*pow(1.-nv,5.);
+      // chop breaks the mirror: roughen the sky reflection with fine noise
       vec3 rc=skyTex(R,2.+min(tw*.003,2.));
+      float chop=textureLod(uNoise,p.xz*.55,1.).r;
+      rc=mix(rc,skyTex(R,4.5),chop*.45);
       vec4 h=ssr(p+vec3(0.,.02,0.),R,nzHash(vUv));
       if(h.a>0.){float tt=exp(-tau(0.,R.y,h.a,uFog.x)-uFog.z*h.a); rc=mix(rc,h.rgb*tt+fogSky(R)*(1.-tt),sat(h.a*20.));}
       float sh=shRaw(p+vec3(0.,.1,0.)); vec3 H=normalize(uSunDir-dir); float nh=max(dot(N,H),0.);
