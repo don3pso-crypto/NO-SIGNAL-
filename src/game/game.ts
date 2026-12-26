@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { loadAssets, type Assets } from "./assets";
 import { World } from "./world";
-import { Pipeline, Shadows, QUALITY, type Quality } from "./post";
+import { Pipeline, Shadows, QUALITY, GFX, type Quality, type Gfx, type GfxId } from "./post";
 import { Drone, type Mode } from "./drone";
 import { Input } from "./input";
 import { Sound } from "./audio";
@@ -14,7 +14,7 @@ export type Phase = "loading" | "menu" | "fly" | "pause" | "error";
 export type QId = "auto" | "low" | "medium" | "high" | "ultra";
 export interface Tele {
   speed: number; agl: number; asl: number; volts: number; mah: number; dist: number; best: number; time: number; roll: number; pitch: number; yaw: number;
-  lq: number; g: number; thr: number; crashed: number; auto: boolean; mode: Mode; fps: number; res: number; prox: number; stat: number;
+  lq: number; g: number; thr: number; crashed: number; auto: boolean; mode: Mode; fps: number; ms: number; res: number; prox: number; stat: number;
 }
 export interface Opts {
   env: EnvId;
@@ -25,6 +25,10 @@ export interface Opts {
   lens: number;
   fov: number;
   exposure: number;
+  /** PASS 06 rendering preset, per-effect overrides, frame-time counter */
+  gfx?: GfxId;
+  fx?: Partial<Gfx>;
+  fps?: boolean;
 }
 
 const v = <T,>(value: T) => ({ value });
@@ -33,7 +37,7 @@ export class Game {
   r: THREE.WebGLRenderer; U: Uniforms; A!: Assets; world!: World; pipe!: Pipeline; sh!: Shadows; drone!: Drone; input: Input; sound = new Sound();
   cam = new THREE.PerspectiveCamera(88, 1, 0.1, 5200);
   env: Env; q: Quality; phase: Phase = "loading"; o: Opts; mobile: boolean;
-  tele: Tele = { speed: 0, agl: 0, asl: 0, volts: 25.2, mah: 0, dist: 0, best: 0, time: 0, roll: 0, pitch: 0, yaw: 0, lq: 99, g: 1, thr: 0, crashed: 0, auto: true, mode: "cine", fps: 60, res: 1, prox: 9, stat: 0 };
+  tele: Tele = { speed: 0, agl: 0, asl: 0, volts: 25.2, mah: 0, dist: 0, best: 0, time: 0, roll: 0, pitch: 0, yaw: 0, lq: 99, g: 1, thr: 0, crashed: 0, auto: true, mode: "cine", fps: 60, ms: 16, res: 1, prox: 9, stat: 0 };
   onPhase: (p: Phase) => void = () => {}; onNote: (s: string) => void = () => {}; onCleanKey: (() => void) | null = null;
   onPhotoSaved: ((info: { filename: string; x: number; y: number; z: number; speed: number; blob?: Blob }) => void) | null = null;
   private last = 0; private raf = 0; private adapt = 1; private ema = 16; private cool = 0; private pq = new THREE.Quaternion(); private wv = new THREE.Vector3();
@@ -66,7 +70,7 @@ export class Game {
       uShadow: v(null), uSM: v([]), uShOn: v(1), uNoise: v(null), uSky: v(null), uWind: v(new THREE.Vector4(0.8, 0.6, 1, 0)), uWet: v(0.5),
       uSkyAmb: v(new THREE.Vector3(0.55, 0.6, 0.68)), uSunAmb: v(new THREE.Vector3(0.2, 0.19, 0.17)), uSkyRot: v(0), uFogLoc: v(1), uShTex: v(new THREE.Vector3(0.022, 0.08, 0.27)),
       uMC: v(null), uMN: v(null), uOC: v(null), uON: v(null), uTC: v(null), uTN: v(null), uCC: v(null), uCN: v(null), uPC: v(null), uPN: v(null), uFC: v(null),
-      uTI: v([]), uNear: v(new THREE.Vector2(30, 40)), uFarKeep: v(0.5), uGR: v(50), uPU: v([]), uPS: v([]), uProp: v(new THREE.Vector4(0, -99, 0, 0)), uShRange: v(640), uDisc: v(new THREE.Vector4()),
+      uTI: v([]), uNear: v(new THREE.Vector2(30, 40)), uFarKeep: v(0.5), uFarR: v(1500), uShadowD: v(null), uPcss: v(0), uPbr: v(0), uGR: v(50), uPU: v([]), uPS: v([]), uProp: v(new THREE.Vector4(0, -99, 0, 0)), uShRange: v(640), uDisc: v(new THREE.Vector4()),
       uRx: v(z3()), uUy: v(z3()), uFw: v(z3()),
     };
   }
@@ -89,7 +93,9 @@ export class Game {
     U.uMC.value = A.matC; U.uMN.value = A.matN; U.uOC.value = A.objC; U.uON.value = A.objN;
     U.uCC.value = A.cardC; U.uCN.value = A.cardN; U.uPC.value = A.plC; U.uPN.value = A.plN; U.uFC.value = A.fern; U.uNoise.value = A.noise;
     this.sh = new Shadows(this.r, U, this.q.sh);
+    U.uShadowD.value = this.sh.rt.texture;
     this.pipe = new Pipeline(this.r, U, this.q, A.water);
+    this.applyGfx(this.o.gfx ?? (this.mobile || this.guess() === "low" ? "original" : "high"), this.o.fx);
     this.world = new World(U, A, this.q, this.buildTrees(A));
     this.world.pool.init(seed);
     await this.setEnv(this.env.id);
@@ -122,28 +128,12 @@ export class Game {
     this.raf = requestAnimationFrame(this.loop);
   }
 
-  /**
-   * Procedural conifers for the near LOD; the far impostor atlas is baked from the same meshes,
-   * so silhouettes match across the crossfade. Falls back to the baked pack if the bake fails.
-   */
+  /** Conifers for the near LOD; the far impostor atlas is baked from the same meshes, so both LODs are one tree */
   private buildTrees(A: Assets): TreeProto[] {
-    const U = this.U;
-    try {
-      const procedural = makeTreeProtos(A.meta.cards);
-      const baked = bakeTreeImpostors(this.r, procedural, A.cardC, A.objC);
-      if (baked) {
-        U.uTC.value = baked.color;
-        U.uTN.value = baked.normal;
-        A.treeC.dispose(); A.treeN.dispose();
-        return procedural;
-      }
-      console.warn("Tree impostor bake failed validation, using baked trees");
-    } catch (e) {
-      console.warn("Procedural trees unavailable, using baked trees", e);
-    }
-    U.uTC.value = A.treeC;
-    U.uTN.value = A.treeN;
-    return A.meta.trees.map((t) => ({ name: t.name, geo: A.geo(t.name), R: t.R, Rb: t.Rb, y0: t.y0, y1: t.y1 }));
+    const protos = makeTreeProtos(), baked = bakeTreeImpostors(this.r, protos, A.cardC, A.objC);
+    this.U.uTC.value = baked.color;
+    this.U.uTN.value = baked.normal;
+    return protos;
   }
 
   /** Start on a road, a few hundred metres before the first ruin beside it */
@@ -263,6 +253,7 @@ export class Game {
   key(c: string) {
     if (c === "KeyH" && (this.phase === "fly" || this.phase === "pause")) { this.onCleanKey?.(); return; }
     if (c === "KeyF" && (this.phase === "fly" || this.phase === "menu")) { this.takePhoto(); return; }
+    if (c === "KeyG" && this.phase !== "loading" && this.phase !== "error") { this.applyGfx(this.o.gfx === "original" ? "cinematic" : "original"); this.onNote(this.o.gfx === "original" ? "Рендер: ORIGINAL" : "Рендер: CINEMATIC"); this.onGfx?.(); return; }
     if (this.phase === "fly") {
       if (c === "Escape") this.pause();
       else if (c === "KeyR") { this.drone.respawn(); }
@@ -310,7 +301,22 @@ export class Game {
     this.pipe.reset = true;
     this.go("menu");
   }
+  onGfx: (() => void) | null = null;
+  fx: Gfx = { ...GFX.original };
+  /** Switch rendering feature set without touching the drone, the world or the weather */
+  applyGfx(id: GfxId, over?: Partial<Gfx>) {
+    const base = id === "custom" ? this.fx : GFX[id];
+    this.fx = { ...base, ...(id === "custom" ? over : {}) };
+    this.o.gfx = id;
+    if (id !== "custom") this.o.fx = undefined; else this.o.fx = { ...this.fx };
+    this.U.uPcss.value = this.fx.pcss ? 1 : 0;
+    this.U.uPbr.value = this.fx.pbr ? 1 : 0;
+    if (this.pipe) this.pipe.setGfx(this.fx);
+  }
   setOpt(p: Partial<Opts>) {
+    if (p.gfx !== undefined) this.applyGfx(p.gfx, p.fx);
+    else if (p.fx !== undefined) this.applyGfx("custom", p.fx);
+    if (p.fps !== undefined) this.o.fps = p.fps;
     Object.assign(this.o, p);
     if (p.sens !== undefined) this.input.sens = p.sens;
     if (p.lens !== undefined && this.pipe) this.pipe.own.uLens.value.y = p.lens;
@@ -478,7 +484,7 @@ export class Game {
   private perf(ms: number) {
     if (ms > 250 || this.phase === "pause") return;
     this.ema += (ms - this.ema) * 0.05;
-    this.tele.fps = 1000 / this.ema;
+    this.tele.fps = 1000 / this.ema; this.tele.ms = this.ema;
     if (--this.cool > 0 || this.o.quality !== "auto" && this.o.quality !== "low" && this.o.quality !== "medium" && this.o.quality !== "high") return;
     if (this.ema > 21.5 && this.adapt > 0.5) { this.adapt = Math.max(0.5, this.adapt * (this.ema > 32 ? 0.8 : 0.9)); this.cool = 50; this.resize(); }
     else if (this.ema < 13.2 && this.adapt < 1) { this.adapt = Math.min(1, this.adapt * 1.06); this.cool = 180; this.resize(); }
@@ -544,6 +550,7 @@ export class Game {
     pipe.begin(cam);
     U.uShTex.value.set((2 * this.sh.half[0]) / this.sh.size, (2 * this.sh.half[1]) / this.sh.size, (2 * this.sh.half[2]) / this.sh.size);
     if (U.uShOn.value > 0.5) this.sh.update(world.shScene, cam.position, pipe.own.uFwd.value, U.uSunDir.value, f);
+    world.cullTrees(cam);
     this.r.setRenderTarget(pipe.scene);
     this.r.clear(true, true, false);
     this.r.render(world.scene, cam);

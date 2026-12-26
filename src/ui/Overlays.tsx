@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Game, QId } from "../game/game";
+import { GFX, type Gfx, type GfxId } from "../game/post";
 import type { Mode } from "../game/drone";
 
 /* ---------------------- Телевизионный снег (canvas -> video-like loop) ---------------------- */
@@ -147,6 +148,54 @@ export function MainMenu({ gRef, onFly }: { gRef: React.RefObject<Game | null>; 
   );
 }
 
+/* ---------------------- Счётчик кадров ---------------------- */
+export function FpsMeter({ gRef }: { gRef: React.RefObject<Game | null> }) {
+  const [t, setT] = useState({ on: false, fps: 0, ms: 0, gfx: "" });
+  useEffect(() => {
+    const id = setInterval(() => { const g = gRef.current; if (!g) return; setT({ on: !!g.o.fps, fps: g.tele.fps, ms: g.tele.ms, gfx: (g.o.gfx || "high").toUpperCase() }); }, 250);
+    return () => clearInterval(id);
+  }, [gRef]);
+  if (!t.on) return null;
+  return <div className="fixed top-2 right-2 z-30 mono text-[11px] px-2 py-1 bg-black/55 text-[var(--ink)] pointer-events-none">{t.fps.toFixed(0)} FPS · {t.ms.toFixed(1)} ms · {t.gfx}</div>;
+}
+
+/* ---------------------- Расширенная графика (PASS 06) ---------------------- */
+const FX_LIST: [keyof Gfx, string, string][] = [
+  ["gtao", "GTAO", "контактное затенение по нормалям"],
+  ["vol", "Объёмный свет", "лучи по карте теней с учётом прозрачности воздуха"],
+  ["pcss", "PCSS тени", "резкие у контакта, мягкие вдали"],
+  ["ssr", "SSR отражения", "лужи и мокрый асфальт по буферу глубины"],
+  ["pbr", "PBR+", "энергосбережение, отражение неба для всех поверхностей"],
+];
+export function RenderPanel({ g }: { g: Game }) {
+  const [, force] = useState(0);
+  const bump = () => force((n) => n + 1);
+  useEffect(() => { g.onGfx = bump; return () => { g.onGfx = null; }; }, [g]);
+  const id = (g.o.gfx || "high") as GfxId, fx = g.fx;
+  const modes: [GfxId, string][] = [["original", "ORIGINAL"], ["high", "HIGH"], ["ultra", "ULTRA"], ["cinematic", "CINEMATIC"]];
+  return (
+    <div className="md:col-span-2 border border-white/15 p-3">
+      <div className="mono text-[11px] mb-1.5 flex justify-between"><span>РЕНДЕР (PASS 06) · КЛАВИША G: ORIGINAL ⇄ CINEMATIC</span><span className="text-[var(--amber)]">{id.toUpperCase()}</span></div>
+      <div className="seg">
+        {modes.map(([m, l]) => <button key={m} className={id === m ? "on" : ""} onClick={() => { g.setOpt({ gfx: m }); bump(); }}>{l}</button>)}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 mt-2">
+        {FX_LIST.map(([k, l, d]) => (
+          <label key={k} className="mono text-[11px] flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={!!fx[k]} onChange={(e) => { g.setOpt({ fx: { ...g.fx, [k]: e.target.checked } }); bump(); }} />
+            <span>{l}</span><span className="opacity-50">— {d}</span>
+          </label>
+        ))}
+        <label className="mono text-[11px] flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" checked={!!g.o.fps} onChange={(e) => { g.setOpt({ fps: e.target.checked }); bump(); }} />
+          <span>Счётчик FPS / мс</span>
+        </label>
+        {GFX && <span className="mono text-[11px] opacity-50">ORIGINAL — рендер до PASS 06 без изменений.</span>}
+      </div>
+    </div>
+  );
+}
+
 /* ---------------------- Пауза с настройками ---------------------- */
 export function PauseMenu({ gRef, onResume, onMenu }: { gRef: React.RefObject<Game | null>; onResume: () => void; onMenu: () => void }) {
   const g = gRef.current!;
@@ -209,6 +258,7 @@ export function PauseMenu({ gRef, onResume, onMenu }: { gRef: React.RefObject<Ga
                 <button className={mode === "acro" ? "on" : ""} onClick={() => { setMode("acro"); g.setOpt({ mode: "acro" }); }}>Акро</button>
               </div>
             </div>
+            <RenderPanel g={g} />
             <div>
               <div className="mono text-[11px] mb-1.5 flex justify-between"><span>ГРАФИКА (ДАЛЬНОСТЬ РАСТЕНИЙ)</span></div>
               <div className="seg">

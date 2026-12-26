@@ -9,12 +9,46 @@ float lz(float d){return 2.*uPj.z*uPj.w/(uPj.w+uPj.z-(d*2.-1.)*(uPj.w-uPj.z));}
 vec3 ray(vec2 uv){vec2 n=uv*2.-1.;return uFw+uRx*n.x+uUy*n.y;}`;
 
 /* ---------------- Half-resolution AO + volumetric light-shaft visibility ---------------- */
-const AO_F = /* glsl */ `${COMMON} in vec2 vUv; out vec4 o; ${CAMFN} uniform sampler2D tD; uniform vec2 uFull; uniform vec4 uFog;
+const AO_F = /* glsl */ `${COMMON} in vec2 vUv; ${CAMFN} uniform sampler2D tD,tG; uniform vec2 uFull,uHalf; uniform vec4 uFog; uniform vec3 uFwd;
 vec3 vp(vec2 uv){float z=lz(textureLod(tD,uv,0.).r);return vec3((uv*2.-1.)*z/uPj.xy,-z);}
 void main(){
   vec2 px=1./uFull;
   float d0=textureLod(tD,vUv,0.).r, z0=lz(d0);
   float nz=ign(gl_FragCoord.xy), ao=1.;
+#ifdef GTAO
+  // Ground-truth ambient occlusion (Jimenez 2016): horizon search in GT_D slices, cosine-weighted visibility, G-buffer normals
+  if(d0<1. && z0<160.){
+    vec3 p=vp(vUv);
+    vec3 Nw=octD(texelFetch(tG,ivec2(gl_FragCoord.xy)*2+1,0).xy);
+    vec3 n=vec3(dot(Nw,normalize(uRx)),dot(Nw,normalize(uUy)),-dot(Nw,uFwd));
+    vec3 V=normalize(-p); if(dot(n,V)<0.) n=-n;
+    float Rw=GT_R*(1.+z0*.02), rp=clamp(Rw*uPj.y*.5*uHalf.y/z0, 2., 96.);
+    float nz2=ign(gl_FragCoord.yx+71.3), vis=0.;
+    for(int di=0;di<GT_D;di++){
+      float phi=(float(di)+nz)*PI/float(GT_D); vec2 om=vec2(cos(phi),sin(phi));
+      vec3 dv=vec3(om,0.), od=dv-dot(dv,V)*V, ax=normalize(cross(od,V));
+      vec3 pn=n-ax*dot(n,ax); float sg=sign(dot(od,pn)), pl=length(pn)+1e-5;
+      float cn=sat(dot(pn,V)/pl), na=sg*acos(cn);
+      float l0=cos(na+1.5708), l1=cos(na-1.5708), h0=l0, h1=l1;
+      for(int st=0;st<GT_S;st++){
+        float f=(float(st)+nz2*.7+.3)/float(GT_S); f=max(1.,f*f*rp);
+        vec2 off=om*f/uHalf;
+        vec3 s0=vp(clamp(vUv+off,vec2(0.),vec2(1.)))-p, s1=vp(clamp(vUv-off,vec2(0.),vec2(1.)))-p;
+        float q0=dot(s0,s0), q1=dot(s1,s1);
+        float c0=dot(s0,V)*inversesqrt(max(q0,1e-8)), c1=dot(s1,V)*inversesqrt(max(q1,1e-8));
+        h0=max(h0,mix(l0,c0,sat(1.-q0/(Rw*Rw)))); h1=max(h1,mix(l1,c1,sat(1.-q1/(Rw*Rw))));
+      }
+      float a0=-acos(h1), a1=acos(h0);
+      a0=na+clamp(a0-na,-1.5708,1.5708); a1=na+clamp(a1-na,-1.5708,1.5708);
+      float sn=sin(na);
+      vis+=pl*.25*((cn+2.*a0*sn-cos(2.*a0-na))+(cn+2.*a1*sn-cos(2.*a1-na)));
+    }
+    ao=sat(vis/float(GT_D));
+    // multi-bounce approximation keeps creases from going black (mean albedo .35)
+    ao=max(ao,((ao*.3817-2.3209)*ao+1.6546)*ao);
+    ao=mix(ao,1.,smoothstep(110.,160.,z0));
+  }
+#else
   if(d0<1. && z0<135.){
     vec3 p=vp(vUv);
     vec3 dxa=vp(vUv+vec2(px.x*2.,0.))-p, dxb=p-vp(vUv-vec2(px.x*2.,0.));
@@ -38,8 +72,30 @@ void main(){
     ao=clamp(1.-2.65*sum/float(AO_N),0.,1.);
     ao=mix(ao,1.,smoothstep(80.,135.,z0));
   }
+#endif
   // Volumetric shaft visibility: non-uniform steps out to ~520 m through height fog + wisp noise
   float sv=1.;
+#ifdef VOL2
+  // Sun in-scatter visibility weighted by scattering coefficient AND transmittance to the camera:
+  // what the eye actually integrates along the ray. Shadowed air near the camera dims the glow, lit air behind it adds back.
+  if(uShOn>.5){
+    vec3 r=ray(vUv)/length(ray(vUv));
+    float Lmax=min(z0,900.), T=1., acc=0., wsum=0., j=ign(gl_FragCoord.xy+37.);
+    for(int i=0;i<64;i++){
+      if(i>=SH_N) break;
+      float t0=float(i)/float(SH_N), t1=float(i+1)/float(SH_N);
+      float u0=1.5+(Lmax-1.5)*pow(t0,1.7), u1=1.5+(Lmax-1.5)*pow(t1,1.7), tt=mix(u0,u1,j), dl=u1-u0;
+      vec3 wp=uCam+r*tt;
+      float hFall=exp(-max(wp.y-uFog.w,-8.)/max(uFog.y,8.));
+      float n=textureLod(uNoise, wp.xz/95.+vec2(0., wp.y*.002), 1.).r;
+      float sig=uFog.x*uFogLoc*hFall*(.55+1.3*n)+uFog.z;
+      float w=T*sig*dl; T*=exp(-sig*dl);
+      acc+=w*shRaw(wp+vec3(0.,1.2,0.)); wsum+=w;
+      if(T<.01) break;
+    }
+    sv=wsum>1e-6?acc/wsum:1.;
+  }
+#else
   if(uShOn>.5){
     vec3 r=ray(vUv)/length(ray(vUv));
     float Lmax=min(z0, 540.);
@@ -60,18 +116,28 @@ void main(){
     }
     sv=wsum>1e-5?acc/wsum:1.;
   }
+#endif
   o=vec4(ao,sv,min(z0,6e4),1.);
 }`;
 
 /* ---------------- Full-res composition: bilateral AO, water, heterogeneous fog ---------------- */
-const COMP_F = /* glsl */ `${COMMON} in vec2 vUv; out vec4 o; ${CAMFN}
-uniform sampler2D tC,tD,tA,tW; uniform mat4 uVP; uniform vec3 uFwd; uniform vec2 uHalf; uniform vec4 uFog; uniform vec3 uFogSun,uFogTint; uniform float uHG;
+const COMP_F = /* glsl */ `${COMMON} in vec2 vUv; ${CAMFN}
+uniform sampler2D tC,tD,tA,tW,tG,tH,tB0,tB1,tB2; uniform mat4 uVP,uPVP; uniform float uReset; uniform vec3 uFwd; uniform vec2 uHalf; uniform vec4 uFog; uniform vec3 uFogSun,uFogTint; uniform float uHG;
 float tau(float y,float dy,float t,float D){float a=D*exp(-max(y-uFog.w,-8.)/uFog.y),k=clamp(dy*t/uFog.y,-30.,60.);return a*t*(abs(k)>1e-3?(1.-exp(-k))/k:1.-.5*k);}
 float hg(float c,float g){float q=1.+g*g-2.*g*c;return (1.-g*g)/(4.*3.14159*q*sqrt(q));}
 vec3 fogSky(vec3 d){vec3 h=normalize(vec3(d.x,max(d.y*.22,.03),d.z));vec3 s=skyTex(h,2.6);return s*.88*uFogTint + uSkyAmb*.08;}
 vec4 ssr(vec3 p,vec3 r,float j){float st=.7,t=.25+j*st;for(int i=0;i<SSR_N;i++){vec4 c=uVP*vec4(p+r*t,1.);if(c.w<.1)break;vec2 u=c.xy/c.w*.5+.5;if(u.x<0.||u.y<0.||u.x>1.||u.y>1.)break;float dz=c.w-lz(textureLod(tD,u,0.).r);
   if(dz>0.&&dz<st*2.+.6){float a=t-st,b=t;for(int k=0;k<4;k++){float m=(a+b)*.5;c=uVP*vec4(p+r*m,1.);u=c.xy/c.w*.5+.5;if(c.w-lz(textureLod(tD,u,0.).r)>0.)b=m;else a=m;}vec2 e=smoothstep(vec2(0.),vec2(.08),u)*smoothstep(vec2(0.),vec2(.08),1.-u);return vec4(textureLod(tC,u,0.).rgb,e.x*e.y*b);}
   t+=st;st*=SSR_G;}return vec4(0.);}
+#ifdef SSR2
+// depth-buffer ray march for G-buffer surfaces: returns hit uv, distance, edge fade
+vec4 ssr2(vec3 p,vec3 r,float j){float st=.3,t=.1+j*st;for(int i=0;i<SSR_N2;i++){vec4 c=uVP*vec4(p+r*t,1.);if(c.w<.1)break;vec2 u=c.xy/c.w*.5+.5;if(u.x<0.||u.y<0.||u.x>1.||u.y>1.)break;float dz=c.w-lz(textureLod(tD,u,0.).r);
+  if(dz>0.&&dz<st*2.2+.35){float a=t-st,b=t;for(int k=0;k<5;k++){float m=(a+b)*.5;c=uVP*vec4(p+r*m,1.);u=c.xy/c.w*.5+.5;if(c.w-lz(textureLod(tD,u,0.).r)>0.)b=m;else a=m;}vec2 e=smoothstep(vec2(0.),vec2(.1),u)*smoothstep(vec2(0.),vec2(.1),1.-u);return vec4(u,b,e.x*e.y);}
+  t+=st;st*=SSR_G2;}return vec4(0.);}
+// previous frame's lit, fogged image (and its blurred mips) as the reflection source: glossy reflections for free
+vec3 reflCol(vec2 u,float lod){vec3 a=textureLod(tH,u,0.).rgb,b=textureLod(tB0,u,0.).rgb,c=textureLod(tB1,u,0.).rgb,d=textureLod(tB2,u,0.).rgb;
+  return lod<1.?mix(a,b,lod):(lod<2.?mix(b,c,lod-1.):mix(c,d,sat(lod-2.)));}
+#endif
 void main(){
   ivec2 ip=ivec2(gl_FragCoord.xy);
   float d=texelFetch(tD,ip,0).r; vec3 r=ray(vUv); float rl=length(r); vec3 dir=r/rl; float z=lz(d); bool sky=d>=1.; float dist=sky?1e5:z*rl;
@@ -88,7 +154,32 @@ void main(){
   }
   as/=max(W,1e-4);
   float ao=as.x, sv=as.y;
+#ifdef GBUF
+  // AO darkens only the indirect part of the light; direct sun keeps its shadow-map contact shadows
+  vec4 G=texelFetch(tG,ip,0); float gr=floor(G.z/16.)/63., af=mod(G.z,16.)/15.; vec3 Nw=octD(G.xy);
+#ifdef GTAO
+  float occ=ao;
+#else
+  float occ=mix(ao*ao, ao, .35);
+#endif
+  if(!sky) c*=mix(1., occ, af);
+#ifdef SSR2
+  if(!sky && G.w*(1.-gr)>.012 && z<420.){
+    vec3 P=uCam+dir*dist, R=normalize(reflect(dir,Nw));
+    vec4 h=ssr2(P+Nw*.03+R*.02,R,ign(gl_FragCoord.xy+9.1));
+    if(h.a>0.){
+      vec3 Ph=P+R*h.z; vec4 hp=uPVP*vec4(Ph,1.); vec2 hu=hp.xy/hp.w*.5+.5; vec3 col;
+      if(uReset<.5&&hp.w>0.&&hu.x>0.&&hu.y>0.&&hu.x<1.&&hu.y<1.) col=reflCol(hu,gr*gr*12.);
+      else { float tt=exp(-tau(P.y,R.y,h.z,uFog.x)-uFog.z*h.z); col=textureLod(tC,h.xy,0.).rgb*tt+fogSky(R)*(1.-tt); }
+      vec3 Rk=R; Rk.y=abs(Rk.y);
+      // swap the sky reflection the surface shader already added for what is really mirrored there
+      c+=G.w*(col-envR(normalize(Rk),gr))*h.a*(1.-smoothstep(300.,420.,z));
+    }
+  }
+#endif
+#else
   if(!sky){ float occ=mix(ao*ao, ao, .35); c*=mix(1., occ, mix(.88,.3,sat(lum(c)*2.5))); }
+#endif
 
   // Water plane y=0
   if(dir.y<-.0005 && uCam.y>0.){
@@ -143,7 +234,11 @@ void main(){
   if(!sky) th+=uFog.z*dist*mix(1.,.55,sat((uCam.y+dir.y*min(dist,500.)*.5)/240.))*(uFogLoc*.2+.8);
   float T=exp(-th);
   float nearW=sat(1.-exp(-min(dist,80.)*.018))/max(1.-T,1e-4);
+#ifdef VOL2
+  float sL=clamp(sv,0.,1.); nearW=0.;
+#else
   float sL=clamp(mix(1.,sv,nearW),0.,1.);
+#endif
   vec3 fs=fogSky(dir);
   // Sun forward glow in mist (integrated phase normalised ~1/(4pi) so small numbers -> scale up)
   fs+=uFogSun*(hg(dot(dir,uSunDir),uHG)*15.0)*sL;
@@ -238,6 +333,15 @@ void main(){
 }`;
 
 export interface Quality { sh: number; ao: number; shaft: number; ssr: number; mb: number; grass: number; near: number; trees: number; tex: number; scale: number; }
+/** PASS 06 rendering features; everything off reproduces the pre-PASS-06 image exactly */
+export interface Gfx { gtao: boolean; gtaoQ: number; vol: boolean; volN: number; pcss: boolean; ssr: boolean; ssrN: number; pbr: boolean; }
+export type GfxId = "original" | "high" | "ultra" | "cinematic" | "custom";
+export const GFX: Record<Exclude<GfxId, "custom">, Gfx> = {
+  original: { gtao: false, gtaoQ: 0, vol: false, volN: 0, pcss: false, ssr: false, ssrN: 0, pbr: false },
+  high: { gtao: true, gtaoQ: 0, vol: true, volN: 24, pcss: true, ssr: true, ssrN: 20, pbr: true },
+  ultra: { gtao: true, gtaoQ: 1, vol: true, volN: 40, pcss: true, ssr: true, ssrN: 28, pbr: true },
+  cinematic: { gtao: true, gtaoQ: 2, vol: true, volN: 64, pcss: true, ssr: true, ssrN: 40, pbr: true },
+};
 export const QUALITY: Record<string, Quality> = {
   low: { sh: 1024, ao: 8, shaft: 10, ssr: 14, mb: 5, grass: 0.45, near: 26, trees: 900, tex: 0.5, scale: 0.62 },
   medium: { sh: 2048, ao: 10, shaft: 16, ssr: 20, mb: 7, grass: 0.8, near: 44, trees: 1250, tex: 1, scale: 0.8 },
@@ -252,7 +356,8 @@ export class Shadows {
   half = [22, 78, 265];
   valid = false;
   constructor(public r: THREE.WebGLRenderer, U: Uniforms, public size: number) {
-    this.rt = new THREE.WebGLRenderTarget(size * 3, size, { format: THREE.RedFormat, type: THREE.UnsignedByteType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
+    // colour attachment keeps a readable copy of the light-space depth (PCSS blocker search); depth texture does the hardware compare
+    this.rt = new THREE.WebGLRenderTarget(size * 3, size, { format: THREE.RedFormat, type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
     const d = new THREE.DepthTexture(size * 3, size, THREE.UnsignedIntType);
     d.compareFunction = THREE.LessEqualCompare;
     d.minFilter = d.magFilter = THREE.LinearFilter;
@@ -268,8 +373,9 @@ export class Shadows {
   }
   update(scene: THREE.Scene, cam: THREE.Vector3, fwd: THREE.Vector3, sun: THREE.Vector3, frame: number) {
     const bias = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
-    const wasAutoClear = this.r.autoClear;
+    const wasAutoClear = this.r.autoClear, pc = this.r.getClearColor(new THREE.Color()), pa = this.r.getClearAlpha();
     this.r.autoClear = false;
+    this.r.setClearColor(0xffffff, 1);
     for (let c = 0; c < 3; c++) {
       if (this.valid && c === 2 && frame % 2) continue;
       const h = this.half[c], o = this.cams[c];
@@ -295,10 +401,11 @@ export class Shadows {
       this.rt.scissor.copy(this.rt.viewport);
       this.rt.scissorTest = true;
       this.r.setRenderTarget(this.rt);
-      this.r.clear(false, true, false);
+      this.r.clear(true, true, false);
       this.r.render(scene, o);
     }
     this.r.setScissorTest(false);
+    this.r.setClearColor(pc, pa);
     this.r.autoClear = wasAutoClear;
     this.valid = true;
   }
@@ -314,8 +421,9 @@ export class Pipeline {
   VPu = new THREE.Matrix4(); PVP = new THREE.Matrix4(); VPj = new THREE.Matrix4();
   U: Uniforms; own: Uniforms; mesh: THREE.Mesh; fs = new THREE.Scene(); cam = new THREE.Camera();
   m: Record<string, THREE.RawShaderMaterial>;
+  q: Quality; water: THREE.Texture; gfx: Gfx = GFX.original;
   constructor(public r: THREE.WebGLRenderer, U: Uniforms, q: Quality, water: THREE.Texture) {
-    this.U = U;
+    this.U = U; this.q = q; this.water = water;
     const v = (x: unknown) => ({ value: x });
     this.own = {
       uRx: U.uRx, uUy: U.uUy, uFw: U.uFw, uPj: v(new THREE.Vector4()), uFwd: v(new THREE.Vector3()), uFull: v(new THREE.Vector2()), uHalf: v(new THREE.Vector2()), uRes: v(new THREE.Vector2()), uCan: v(new THREE.Vector2()),
@@ -323,12 +431,11 @@ export class Pipeline {
       uFog: v(new THREE.Vector4(0.0042, 30, 0.00062, -2)), uFogSun: v(new THREE.Color()), uFogTint: v(new THREE.Color(1, 1, 1)), uHG: v(0.66),
       uLens: v(new THREE.Vector4(1.1, 0.6, 1.78, 0.002)), uRs: v(new THREE.Vector4()), uGr: v(new THREE.Vector4(1.08, 1.06, 0, 0)), uShT: v(new THREE.Color(0, 0, 0)), uHiT: v(new THREE.Color(0, 0, 0)),
       uGl: v(0), uStat: v(0), uFade: v(0), uGrain: v(1), uSharp: v(0.65), uCrop: v(new THREE.Vector2(1, 1)),
+      tG: v(null), tH: v(null), tB0: v(null), tB1: v(null), tB2: v(null),
     };
     const mk = (f: string, u: Uniforms, d: Record<string, number | string> = {}) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: FSV, fragmentShader: f, uniforms: { ...U, ...this.own, ...u }, depthTest: false, depthWrite: false, defines: d });
-    const g = Math.pow(620, 1 / q.ssr).toFixed(4);
     this.m = {
-      ao: mk(AO_F, { tD: v(null) }, { AO_N: q.ao, SH_N: q.shaft }),
-      comp: mk(COMP_F, { tC: v(null), tD: v(null), tA: v(null), tW: v(water) }, { SSR_N: q.ssr, SSR_G: g }),
+      ...this.lightMats(),
       taa: mk(TAA_F, { tC: v(null), tH: v(null) }),
       mb: mk(MB_F, { tC: v(null), tZ: v(null) }, { MB_N: q.mb }),
       lum: mk(LUM_F, { tC: v(null) }),
@@ -350,6 +457,25 @@ export class Pipeline {
     this.lum = new THREE.WebGLRenderTarget(64, 36, { ...HF, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
     for (let i = 0; i < 2; i++) this.exp.push(new THREE.WebGLRenderTarget(1, 1, { ...HF, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }));
   }
+  /** AO / volumetric / composition materials depend on the Gfx feature set (compile-time defines) */
+  private lightMats() {
+    const v = (x: unknown) => ({ value: x }), q = this.q, g = this.gfx;
+    const mk = (f: string, u: Uniforms, d: Record<string, number | string>) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: FSV, fragmentShader: f, uniforms: { ...this.U, ...this.own, ...u }, depthTest: false, depthWrite: false, defines: d });
+    const sg = Math.pow(620, 1 / q.ssr).toFixed(4), sg2 = Math.pow(260, 1 / Math.max(1, g.ssrN)).toFixed(4);
+    const on = (k: boolean, d: Record<string, number | string>) => (k ? d : {});
+    const gq = [[2, 4, 1.4], [3, 6, 1.7], [4, 8, 2.0]][g.gtaoQ] || [2, 4, 1.4];
+    const gb = g.gtao || g.ssr || g.pbr;
+    return {
+      ao: mk(AO_F, { tD: v(null) }, { AO_N: q.ao, SH_N: g.vol ? g.volN : q.shaft, ...on(g.gtao, { GTAO: 1, GT_D: gq[0], GT_S: gq[1], GT_R: gq[2].toFixed(2) }), ...on(g.vol, { VOL2: 1 }) }),
+      comp: mk(COMP_F, { tC: v(null), tD: v(null), tA: v(null), tW: v(this.water) }, { SSR_N: q.ssr, SSR_G: sg, ...on(gb, { GBUF: 1 }), ...on(g.gtao, { GTAO: 1 }), ...on(g.vol, { VOL2: 1 }), ...on(g.ssr, { SSR2: 1, SSR_N2: g.ssrN, SSR_G2: sg2 }) }),
+    };
+  }
+  setGfx(g: Gfx) {
+    this.gfx = g;
+    this.m.ao?.dispose(); this.m.comp?.dispose();
+    Object.assign(this.m, this.lightMats());
+    this.reset = true;
+  }
   setSize(cw: number, ch: number, scale: number) {
     const w = Math.max(320, Math.round((cw * scale) / 2) * 2), h = Math.max(180, Math.round((ch * scale) / 2) * 2);
     this.own.uCan.value.set(cw, ch);
@@ -359,7 +485,8 @@ export class Pipeline {
     this.w = w; this.h = h; this.reset = true;
     [this.scene, this.half, this.comp, this.mb, ...this.hist, ...this.bl].forEach((t) => { t?.depthTexture?.dispose(); t?.dispose(); });
     const L = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }, N = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter };
-    this.scene = new THREE.WebGLRenderTarget(w, h, { ...HF, ...L, depthBuffer: true });
+    // colour + thin G-buffer (normal, roughness, indirect fraction, reflection weight) in one MRT pass
+    this.scene = new THREE.WebGLRenderTarget(w, h, { ...HF, ...L, depthBuffer: true, count: 2 });
     const d = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     d.minFilter = d.magFilter = THREE.NearestFilter;
     this.scene.depthTexture = d;
@@ -408,8 +535,10 @@ export class Pipeline {
     const m = this.m, f = this.frame, A = this.hist[f & 1], B = this.hist[(f + 1) & 1];
     this.own.uReset.value = this.reset ? 1 : 0;
     this.own.uDt.value = dt;
+    this.own.tG.value = this.scene.textures[1]; this.own.tH.value = B.texture;
+    this.own.tB0.value = this.bl[0].texture; this.own.tB1.value = this.bl[1].texture; this.own.tB2.value = this.bl[2].texture;
     this.pass(m.ao, this.half, { tD: this.scene.depthTexture });
-    this.pass(m.comp, this.comp, { tC: this.scene.texture, tD: this.scene.depthTexture, tA: this.half.texture });
+    this.pass(m.comp, this.comp, { tC: this.scene.textures[0], tD: this.scene.depthTexture, tA: this.half.texture });
     this.pass(m.taa, A, { tC: this.comp.texture, tH: B.texture });
     this.pass(m.mb, this.mb, { tC: A.texture, tZ: this.comp.texture });
     this.pass(m.lum, this.lum, { tC: A.texture });

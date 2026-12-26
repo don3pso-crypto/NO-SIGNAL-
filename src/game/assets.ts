@@ -10,7 +10,7 @@ export interface Meta {
 }
 export interface Assets {
   meta: Meta; geo: (name: string) => THREE.BufferGeometry;
-  matC: THREE.Texture; matN: THREE.Texture; objC: THREE.Texture; objN: THREE.Texture; treeC: THREE.Texture; treeN: THREE.Texture;
+  matC: THREE.Texture; matN: THREE.Texture; objC: THREE.Texture; objN: THREE.Texture;
   cardC: THREE.Texture; cardN: THREE.Texture; plC: THREE.Texture; plN: THREE.Texture; fern: THREE.Texture;
   noise: THREE.Texture; water: THREE.Texture; sky: (k: string) => Promise<THREE.Texture>;
 }
@@ -117,8 +117,7 @@ export async function loadAssets(r: THREE.WebGLRenderer, k: number, onP: (p: num
   const [meta, bin] = await Promise.all([tick(get("world.json").then((x) => x.json() as Promise<Meta>)), tick(get("world.bin").then((x) => x.arrayBuffer()))]);
   const mC = array(seq("g", 21, "c"), 1024, 1024, true, 8), mN = array(seq("g", 21, "n"), 1024, 1024, true, 8);
   const oC = array(seq("o", 14, "c"), 1024, 1024, true, 4), oN = array(seq("o", 14, "n"), 512, 512, true, 2);
-  const tC = array(seq("t", 8, "c"), 1024, 2048, false, 1), tN = array(seq("t", 8, "n"), 512, 1024, false, 1);
-  const [cardC, cardN, plC, plN, fern] = await Promise.all([tex2("cards_c.webp", 1024, 1024), tex2("cards_n.webp", 1024, 1024), tex2("plants_c.webp", 2048, 1024), tex2("plants_n.webp", 2048, 1024), tex2("fern_c.webp", 1024, 1024), mC.fin, mN.fin, oC.fin, oN.fin, tC.fin, tN.fin]);
+  const [cardC, cardN, plC, plN, fern] = await Promise.all([tex2("foliage_c.webp", 2048, 2048), tex2("foliage_n.webp", 2048, 2048), tex2("plants_c.webp", 2048, 1024), tex2("plants_n.webp", 2048, 1024), tex2("fern_c.webp", 1024, 1024), mC.fin, mN.fin, oC.fin, oN.fin]);
   const { noise, water } = noiseTex();
   const geo = (name: string) => {
     const m = meta.meshes[name], g = new THREE.BufferGeometry();
@@ -136,5 +135,5 @@ export async function loadAssets(r: THREE.WebGLRenderer, k: number, onP: (p: num
     if (!p) { p = tex2(`sky_${key}.webp`, 4096, 1072, true, k < 1 ? 0.5 : 1); skies.set(key, p); p.catch(() => skies.delete(key)); }
     return p;
   };
-  return { meta, geo, matC: mC.tex, matN: mN.tex, objC: oC.tex, objN: oN.tex, treeC: tC.tex, treeN: tN.tex, cardC, cardN, plC, plN, fern, noise, water, sky };
+  return { meta, geo, matC: mC.tex, matN: mN.tex, objC: oC.tex, objN: oN.tex, cardC, cardN, plC, plN, fern, noise, water, sky };
 }

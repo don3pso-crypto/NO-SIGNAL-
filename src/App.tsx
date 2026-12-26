@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Game, type Opts, type Phase } from "./game/game";
 import type { Mode } from "./game/drone";
 import Hud from "./ui/Hud";
-import { LoadingScreen, MainMenu, NoiseVideo, PauseMenu } from "./ui/Overlays";
+import { FpsMeter, LoadingScreen, MainMenu, NoiseVideo, PauseMenu } from "./ui/Overlays";
 import TouchPads from "./ui/TouchPads";
 
 export default function App() {
@@ -127,6 +127,7 @@ export default function App() {
       {phase === "loading" && <LoadingScreen p={prog} s={progTxt} err={err} onRetry={() => setAttempt((a) => a + 1)} />}
       {phase === "menu" && <MainMenu gRef={gameRef} onFly={handleFly} />}
       <Hud gRef={gameRef} visible={phase === "fly"} clean={clean} />
+      <FpsMeter gRef={gameRef} />
       <NoiseVideo active={phase === "pause"} />
       {phase === "pause" && <PauseMenu gRef={gameRef} onResume={handleResume} onMenu={handleMenu} />}
 

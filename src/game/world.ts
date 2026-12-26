@@ -134,7 +134,7 @@ export class World {
     this.tuft.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tp), 3));
     this.tuft.setAttribute("aD", new THREE.BufferAttribute(new Float32Array(td), 3));
     this.tuft.setIndex(ti);
-    protos.forEach((t) => this.nearT.push(new Batch(t.geo, this.mats.tree(t.R, t.y1), this.scene)));
+    protos.forEach((t) => this.nearT.push(new Batch(t.geo, this.mats.tree(t.y1, (t.y0 + t.y1) / 2), this.scene)));
     const om = this.mats.obj(235);
     OBJ_NAMES.forEach((o, i) => {
       const L = i < 13 ? [o + "_l0", o + "_l1"] : [o];
@@ -457,22 +457,39 @@ export class World {
   }
 
   /* ----------------------------------------------------------- instances */
+  /** detailed trees within reach of the crossfade band, nearest first: x, y, z, scale, yaw, r1, r2, type, bounding centre y, radius */
+  private cand: number[][] = []; private fr = new THREE.Frustum(); private frM = new THREE.Matrix4(); private frS = new THREE.Sphere();
   nearTrees() {
-    // detailed instances must cover the impostor crossfade band (near + 35%)
-    const R = this.q.near * 1.45 + 3;
-    this.nearT.forEach((b) => b.begin());
+    const R = this.q.near * 1.28 + 4, TI = this.U.uTI.value as THREE.Vector4[], C: { d: number; v: number[] }[] = [];
+    this.U.uFarR.value = this.q.trees;
     const a = Math.floor(this.cx / TREE_TILE), b = Math.floor(this.cz / TREE_TILE);
     for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
       const t = this.trees.get(key(a + i, b + j));
       if (!t?.d) continue;
       const X = t.x * TREE_TILE, Z = t.z * TREE_TILE, d = t.d;
       for (let k = 0; k < d.length; k += 8) {
-        const x = d[k] + X, z = d[k + 2] + Z, dx = x - this.cx, dz = z - this.cz;
-        if (dx * dx + dz * dz > R * R) continue;
-        this.nearT[d[k + 5]].push(x - this.ox, d[k + 1], z - this.oz, d[k + 3], d[k + 4], d[k + 6], d[k + 7], d[k + 5]);
+        const x = d[k] + X, z = d[k + 2] + Z, dx = x - this.cx, dz = z - this.cz, D = dx * dx + dz * dz;
+        if (D > R * R) continue;
+        const T = TI[d[k + 5]], s = d[k + 3];
+        C.push({ d: D, v: [x - this.ox, d[k + 1], z - this.oz, s, d[k + 4], d[k + 6], d[k + 7], d[k + 5], d[k + 1] + T.z * s, T.w * s * 1.15 + 0.6] });
       }
     }
-    this.nearT.forEach((q) => q.end());
+    this.cand = C.sort((p, q) => p.d - q.d).map((c) => c.v);
+  }
+  /** per frame: submit only the detailed trees that are on screen and inside the band (height above the canopy counts) */
+  cullTrees(cam: THREE.PerspectiveCamera) {
+    cam.updateMatrixWorld();
+    this.fr.setFromProjectionMatrix(this.frM.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    const c = cam.position, R = this.q.near * 1.28 + 0.5;
+    this.nearT.forEach((b) => b.begin());
+    for (const v of this.cand) {
+      const dx = v[0] - c.x, dy = v[8] - c.y, dz = v[2] - c.z;
+      if (dx * dx + dy * dy + dz * dz > R * R) continue;
+      this.frS.center.set(v[0], v[8], v[2]);
+      this.frS.radius = v[9];
+      if (this.fr.intersectsSphere(this.frS)) this.nearT[v[7]].push(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    }
+    this.nearT.forEach((b) => b.end());
   }
   objects() {
     this.objs.forEach((o) => o.forEach((b) => b.begin()));

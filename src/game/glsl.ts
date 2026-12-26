@@ -8,6 +8,22 @@ uniform vec3 uCam; uniform float uTime, uFrame;
 uniform vec3 uSunDir, uSunCol, uSkyAmb, uSunAmb, uBounce;
 uniform sampler2DShadow uShadow; uniform mat4 uSM[3]; uniform float uShOn; uniform vec3 uShTex;
 uniform sampler2D uNoise, uSky; uniform vec4 uWind; uniform float uWet, uSkyRot, uFogLoc;
+uniform sampler2D uShadowD; uniform float uPcss, uPbr;
+#ifndef VERT
+layout(location=0) out vec4 o;
+#ifdef GBUF
+layout(location=1) out vec4 oG;
+#endif
+#endif
+// octahedral normal packing for the thin G-buffer
+vec2 octN(vec3 n){n/=abs(n.x)+abs(n.y)+abs(n.z);vec2 e=n.xz;if(n.y<0.)e=(1.-abs(e.yx))*vec2(e.x>=0.?1.:-1.,e.y>=0.?1.:-1.);return e*.5+.5;}
+vec3 octD(vec2 e){e=e*2.-1.;vec3 n=vec3(e.x,1.-abs(e.x)-abs(e.y),e.y);float t=clamp(-n.y,0.,1.);n.x+=n.x>=0.?-t:t;n.z+=n.z>=0.?-t:t;return normalize(n);}
+#if defined(GBUF) && !defined(VERT)
+// normal, roughness (6 bit), indirect-light fraction (4 bit), sky-reflection weight that SSR may replace
+void gbuf(vec3 N,float r,float af,float rw){oG=vec4(octN(N),floor(clamp(r,0.,1.)*63.)*16.+floor(clamp(af,0.,1.)*15.+.5),rw);}
+#else
+void gbuf(vec3 N,float r,float af,float rw){}
+#endif
 
 float ign(vec2 p){p+=5.588238*mod(uFrame,64.);return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
 vec3 toLin(vec3 c){return c*(c*(c*.305306+.682171)+.012523);}
@@ -46,6 +62,19 @@ float shadowAt(vec3 p, vec3 n, float rot, int taps){
       float radW = c==0 ? 2.6 : (c==1 ? 2.3 : 1.8);
       float radiusUV = radW / 2048.0;
       float bias = texel * 0.000009 + 0.00025;
+      if(uPcss>.5){
+        // PCSS: blocker search (blockers up to ~30 m away), then penumbra = distance x sun angular size (0.53 deg)
+        float w2=texel*2048., sUV=clamp(.28/w2, 1.5/2048., 14./2048.), bl=0., nb=0.;
+        for(int i=0;i<8;i++){
+          float k=sqrt((float(i)+.5)/8.), t=a+float(i)*2.39996;
+          vec2 ob=clamp(q.xy+vec2(cos(t),sin(t))*k*sUV, vec2(.004), vec2(.996));
+          float dz=texture(uShadowD, vec2((ob.x+float(c))/3., ob.y)).r;
+          if(dz<q.z-bias*2.){bl+=dz;nb+=1.;}
+        }
+        if(nb<.5) return 1.;
+        float pen=(q.z-bl/nb)*700.*.0093;
+        radiusUV=clamp(pen/w2, .9/2048., sUV);
+      }
       for(int i=0;i<16;i++){
         if(i>=taps) break;
         float k=sqrt((float(i)+.5)/float(taps)), t=a+float(i)*2.39996;
@@ -70,20 +99,40 @@ float specTerm(vec3 N, vec3 V, vec3 L, float r, float f0){
   return min(D*Gv*Gl*F*0.25/max(nv,0.05), 8.0);
 }
 
+// Environment reflection seen along R for a surface of roughness r (identical in the scene shaders and in SSR fallback)
+vec3 envR(vec3 R, float r){
+  if(uPbr>.5) return mix(uSkyAmb*1.35, skyTex(R, 2.2+r*9.5)*.55, .55*(1.-.35*r));
+  return mix(uSkyAmb*1.35, skyTex(R, 3.5+r*12.)*.55, .55);
+}
 vec3 shade(vec3 a, vec3 N, vec3 V, float r, float ao, float sh, vec3 E){
   float nl=max(dot(N,uSunDir),0.);
   vec3 c = a * uSunCol * nl * sh;
   // Indirect diffuse from sky/ground bounce (AO modulates it)
-  c += a * E * ao;
+  vec3 amb = a * E * ao;
+  c += amb;
   // Direct sun specular
   c += uSunCol * specTerm(N,V,uSunDir,r,.04) * sh * nl * (.65 + .35*sat(lum(a)*3.));
-  // Wet / glossy surfaces reflect sky
-  if(r < .66){
+  float rw=0.;
+  if(uPbr>.5){
+    // PBR+: split-sum environment specular for every roughness, energy taken out of the diffuse, specular occlusion
+    float nv=max(dot(N,V),.05);
+    vec4 q=r*vec4(-1.,-.0275,-.572,.022)+vec4(1.,.0425,1.04,-.04);
+    float a004=min(q.x*q.x,exp2(-9.28*nv))*q.x+q.y; vec2 AB=vec2(-1.04,1.04)*a004+q.zw;
+    float Fs=.04*AB.x+AB.y, so=sat(pow(nv+ao,exp2(-16.*r-1.))-1.+ao);
+    rw=Fs*so;
+    vec3 R=reflect(-V,N); R.y=abs(R.y);
+    c*=1.-Fs*.85; amb*=1.-Fs*.85;
+    vec3 e=envR(normalize(R),r)*rw;
+    c+=e; amb+=e;
+  } else if(r < .66){
+    // Wet / glossy surfaces reflect sky
     vec3 R=reflect(-V,N); R.y = abs(R.y);
     float nv=max(dot(N,V),.05), f0=.04, F=f0+.96*pow(1.-nv,5.);
-    vec3 skyR = mix(uSkyAmb*1.35, skyTex(normalize(R), 3.5+r*12.)*.55, .55);
-    c += skyR * F * ao * ao * (1.0 - r) * 0.85;
+    rw = F * ao * ao * (1.0 - r) * 0.85;
+    vec3 e = envR(normalize(R), r) * rw;
+    c += e; amb += e;
   }
+  gbuf(N, r, lum(amb)/max(lum(c),1e-5), rw);
   return c;
 }
 
@@ -93,11 +142,13 @@ vec3 leaf(vec3 a, vec3 N, vec3 V, float ao, float sh, float tr){
   float wrap=sat((nl+.3)/1.3);
   float sunReach = sh * mix(.18, 1., ao);
   vec3 col = a * uSunCol * wrap * sunReach * .85;
-  col += a * irr(N) * (ao*ao*.62 + ao*.38);
+  vec3 amb = a * irr(N) * (ao*ao*.62 + ao*.38);
+  col += amb;
   float fwd = pow(max(dot(-V,uSunDir),0.), 4.5);
   float back = max(-nl, 0.);
   col += a * vec3(1.1,1.25,.45) * uSunCol * sunReach * tr * (fwd*.15 + back*.025);
   if(nl > 0. || dot(V,uSunDir)>0.) col += uSunCol * specTerm(N,V,uSunDir,.38,.03) * sunReach * tr * .32;
+  gbuf(N, .7, lum(amb)/max(lum(col),1e-5), 0.);
   return col;
 }
 `;
@@ -136,7 +187,7 @@ in vec3 position; in vec4 aN; in vec2 aR; in vec4 aX; out vec3 vP; out vec4 vN; 
 void main(){vec4 w=modelMatrix*vec4(position,1.);vP=w.xyz;vN=aN;vR=aR;vX=aX;gl_Position=projectionMatrix*viewMatrix*w;}`;
 
 const TERRAIN_F = /* glsl */ `${COMMON}
-uniform sampler2DArray uMC,uMN; in vec3 vP; in vec4 vN; in vec2 vR; in vec4 vX; out vec4 o;
+uniform sampler2DArray uMC,uMN; in vec3 vP; in vec4 vN; in vec2 vR; in vec4 vX;
 vec3 gC,gN;float gH,gR;vec2 P,DX,DY;float FAR;
 void tx(float L,float s,out vec3 c,out vec3 n){
   vec3 a=vec3(0.),b=a,na=a,nb=a;
@@ -216,120 +267,155 @@ void main(){
   o=vec4(shade(gC,Ng,V,gR,ao,sh,E),1.);
 }`.replace("uniform sampler2DArray uMC,uMN;", "uniform sampler2DArray uMC,uMN;" + ROAD);
 
+/* ------------------------------------------------------------------ trees */
+/** Per-instance individuality (girth + slight lean). Affine, so the impostor can undo it exactly for its view ray. */
+const TREE_FORM = /* glsl */ `
+vec3 form(float a,float b){return vec3(.9+.22*fract(a*5.3+b*3.1),.02*fract(b*7.7)*vec2(cos(a*43.),sin(a*43.)));}`;
+/** Tree albedo shared by the near shader and the impostor bake: identical colour at every distance */
+export const TREE_ALBEDO = /* glsl */ `
+vec3 tToLin(vec3 c){return c*(c*(c*.305306+.682171)+.012523);}
+vec3 needleC(vec3 t,float tone){return tToLin(t)*mix(vec3(.84,.88,1.02),vec3(1.08,1.03,1.04),tone);}
+// tone 0: grey plated bark, 1: the thin flaking orange bark of an upper Scots pine trunk
+vec3 barkC(vec3 t,float tone,float hy){vec3 l=tToLin(t);vec3 g=l*mix(vec3(.60,.55,.49),vec3(.86,.79,.71),hy);
+ vec3 r=vec3(.27,.128,.058)*clamp(dot(l,vec3(.2126,.7152,.0722))*22.,.4,1.9);return mix(g,r,tone);}
+// alpha with mip compensation (averaged mips would thin the crown out) and removal of cards seen edge-on
+float needleA(float a,vec2 uv,vec3 gn,vec3 v){vec2 d=fwidth(uv)*2048.;float l=max(0.,log2(max(max(d.x,d.y),1e-4)));return a*(1.+l*.12)*smoothstep(.03,.24,abs(dot(gn,v)));}
+`;
+/** Needle lighting shared by both LODs. hy: 0 ground .. 1 top; dist fades from shadow map to baked occlusion */
+const TREE_LIT = /* glsl */ `
+vec3 treeTint(float r){return mix(vec3(.62,.71,.70),vec3(.90,.95,.90),r)*vec3(.97,1.,1.04);}
+// hash noise at needle scale: breaks the smooth card into individual needles up close
+float nHash(vec2 c){return fract(sin(dot(c,vec2(12.9898,78.233)))*43758.5453);}
+vec3 needles(vec3 al,vec3 N,vec3 V,float ao,float sh,float hy,float dist){
+ ao*=mix(.5,1.,smoothstep(.0,.55,hy)); // neighbours close the sky around the lower crown
+ sh*=mix(.72,1.,sat(dot(N,uSunDir)*.8+.55));
+ sh*=mix(1.,.3+.7*ao,smoothstep(230.,420.,dist));
+ // light bounced between needles: shaded sides of a real crown stay readable, never black
+ vec3 c=leaf(al,N,V,ao,sh,.5)+al*(uSkyAmb*(1.15+.35*N.y)+uBounce*.6)*(.3+.7*ao);
+ // transmission: needles glow when the sun is behind the crown (contre-jour)
+ c+=al*uSunCol*pow(sat(dot(-V,uSunDir)),3.)*sh*.34*(.45+.55*ao);
+ return c;
+}`;
+
 /* --------------------------------------------------------------- impostor */
 const IMP_FN = /* glsl */ `
 vec3 hD(vec2 e){vec2 p=vec2(e.x+e.y,e.x-e.y)*.5;return normalize(vec3(p.x,1.-abs(p.x)-abs(p.y),p.y));}
-vec2 hE(vec3 d){d/=abs(d.x)+abs(d.y)+abs(d.z);return vec2(d.x+d.z,d.x-d.z);}
-uniform vec4 uTI[8];`;
+vec2 hE(vec3 d){d/=abs(d.x)+abs(d.y)+abs(d.z);return vec2(d.x+d.z,d.x-d.z);}`;
 const IMP_V = (sh: boolean) => /* glsl */ `${VS}
-precision highp float;uniform vec3 uCam,uSunDir;uniform vec2 uNear;uniform float uTime,uFarKeep;uniform vec4 uWind;
-in vec3 position; in vec4 iA,iB; ${IMP_FN}
-out vec2 vA,vB,vC; flat out vec4 vF,vG; flat out float vTY; out vec4 vP; flat out vec4 vI; flat out vec3 vW; out vec3 vL; out float vH; out vec3 vCC;
+precision highp float;uniform vec3 uCam,uSunDir;uniform vec2 uNear;uniform float uTime,uFarKeep,uFarR;uniform vec4 uWind;uniform vec4 uTI[8];
+in vec3 position; in vec4 iA,iB; ${IMP_FN}${TREE_FORM}
+out vec4 vAB; out vec2 vC; out vec4 vP; flat out vec4 vF,vG,vS,vI; flat out vec2 vS2; flat out vec4 vW; flat out vec3 vB; flat out float vZ;
 void main(){
- int ty=int(iB.y+.5);vec4 T=uTI[ty];float R=T.x,H=T.y,sc=iA.w;vec3 base=(modelMatrix*vec4(iA.xyz,1.)).xyz;vec3 ce=base+vec3(0.,T.z*sc,0.);
- float cs=cos(iB.x),sn=sin(iB.x);vec3 cv=uCam-ce;float dist=length(cv);
- ${sh ? "vec3 vd=uSunDir;" : "vec3 vd=cv/dist;"}
- vec3 L=vec3(cs*vd.x-sn*vd.z,vd.y,sn*vd.x+cs*vd.z);vec3 Vd=normalize(vec3(L.x,max(L.y,.015),L.z));
+ int ty=int(iB.y+.5);vec4 T=uTI[ty];float R=T.x,H=T.y,sc=iA.w;vec3 base=(modelMatrix*vec4(iA.xyz,1.)).xyz;
+ float cs=cos(iB.x),sn=sin(iB.x);vec3 F=form(iB.z,iB.w);float dist=length(uCam-base-vec3(0.,T.z*sc,0.));
+ // camera (or sun) in the tree's own space
+ vec3 w0=${sh ? "uSunDir" : "(uCam-base)/sc"};vec3 L=vec3(cs*w0.x-sn*w0.z,w0.y,sn*w0.x+cs*w0.z);L.xz=(L.xz-F.yz*L.y)/F.x;
+ ${sh ? "" : "L.y-=T.z;"}
+ vec3 Vd=normalize(L);Vd=normalize(vec3(Vd.x,max(Vd.y,.015),Vd.z));vec3 cl=${sh ? "Vd*2000." : "L"};
  vec3 r=normalize(vec3(Vd.z,0.,-Vd.x)),u=cross(Vd,r);float h=H*sqrt(max(0.,1.-Vd.y*Vd.y))+2.*R*Vd.y;
  vec3 q=r*position.x*R+u*position.y*h*.5;
  vec2 g=clamp(hE(Vd)*.5+.5,0.,1.)*7.;vec2 b=min(floor(g),6.),f=g-b;vec2 sB=f.x>f.y?vec2(1.,0.):vec2(0.,1.);
- vW=vec3(1.-max(f.x,f.y),abs(f.x-f.y),min(f.x,f.y));vF=vec4(b,b+sB);vG=vec4(b+1.,0.,0.);vTY=float(ty);
- vec3 cl=${sh ? "Vd*200." : "L*dist/sc"};vec3 dr=q-cl;
- vec2 uv[3];for(int i=0;i<3;i++){vec2 fr=i==0?b:(i==1?b+sB:b+1.);vec3 d=hD(fr/7.*2.-1.);vec3 ri=normalize(vec3(d.z,0.,-d.x)),ui=cross(d,ri);float hi=H*sqrt(max(0.,1.-d.y*d.y))+2.*R*d.y;
-  float t=-dot(cl,d)/dot(dr,d);vec3 X=cl+dr*t;uv[i]=vec2(.5+dot(X,ri)/(2.*R),.5-dot(X,ui)/hi);}
- vA=uv[0];vB=uv[1];vC=uv[2];
- vec3 w=vec3(cs*q.x+sn*q.z,q.y,-sn*q.x+cs*q.z)*sc;
+ vW=vec4(1.-max(f.x,f.y),abs(f.x-f.y),min(f.x,f.y),T.w);vF=vec4(b,b+sB);
+ vec3 dr=q-cl;
+ // uv on the plane of each frame + how far that uv slides per metre of baked depth (parallax)
+ vec2 uv[3],sl[3];for(int i=0;i<3;i++){vec2 fr=i==0?b:(i==1?b+sB:b+1.);vec3 d=hD(fr/7.*2.-1.);vec3 ri=normalize(vec3(d.z,0.,-d.x)),ui=cross(d,ri);float hi=H*sqrt(max(0.,1.-d.y*d.y))+2.*R*d.y;
+  float t=-dot(cl,d)/dot(dr,d);vec3 X=cl+dr*t;uv[i]=vec2(.5+dot(X,ri)/(2.*R),.5-dot(X,ui)/hi);
+  sl[i]=vec2(dot(Vd,ri)/(2.*R),-dot(Vd,ui)/hi)/max(dot(Vd,d),.35);}
+ vAB=vec4(uv[0],uv[1]);vC=uv[2];vS=vec4(sl[0],sl[1]);vS2=sl[2];
+ vec3 p=vec3(q.x,q.y+T.z,q.z);p.xz=p.xz*F.x+F.yz*p.y;
+ vec3 w=vec3(cs*p.x+sn*p.z,p.y,-sn*p.x+cs*p.z)*sc;
  float sway=(q.y+H*.5)/H;w.xz+=uWind.xy*uWind.z*sway*sway*(.12+.07*sin(uTime*1.1+iB.w*6.28+dot(base.xz,vec2(.05))));
- vec3 wp=ce+w;vP=vec4(wp,dist);vI=vec4(iB.z,iB.w,T.w*sc,base.y);vL=vec3(cs,sn,(q.y+H*.5)/H);vCC=ce;
- vH = clamp((q.y+H*.5)/H, 0., 1.);
- bool kill=${sh ? "false" : "dist<uNear.y*.72||(dist>540.&&iB.w>mix(1.,uFarKeep,clamp((dist-540.)/700.,0.,1.)))"};
+ vec3 wp=base+w;vP=vec4(wp,dist);vI=vec4(iB.z,sc,cs,sn);vB=vec3(base.y,H*sc,0.);
+ // thin out and dissolve far trees gradually instead of popping them
+ float keep=mix(1.,uFarKeep,clamp((dist-540.)/700.,0.,1.));
+ float k=clamp((keep*1.12-iB.w)/.12,0.,1.)*(1.-smoothstep(uFarR*.88,uFarR,length(uCam.xz-base.xz)));
+ vG=vec4(b+1.,float(ty),${sh ? "1." : "k"});
+ bool kill=${sh ? "false" : "dist<uNear.y*.72||k<=0."};
  gl_Position=kill?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(wp,1.);
+ vZ=(projectionMatrix*viewMatrix*vec4(uSunDir*sc,0.)).z*.5;
 }`;
 const IMP_S = /* glsl */ `
-uniform sampler2DArray uTC,uTN; in vec2 vA,vB,vC; flat in vec4 vF,vG; flat in float vTY; in vec4 vP; flat in vec4 vI; flat in vec3 vW; in vec3 vL; in float vH; in vec3 vCC;
-vec4 fr(vec2 uv,vec2 f){vec2 c=clamp(uv,.004,.996);vec4 t=texture(uTC,vec3((f+c)*.125,vTY));t.a*=step(abs(uv.x-.5),.5)*step(abs(uv.y-.5),.5);return t;}
+uniform sampler2DArray uTC,uTN; in vec4 vAB; in vec2 vC; in vec4 vP; flat in vec4 vF,vG,vS,vI; flat in vec2 vS2; flat in vec4 vW; flat in vec3 vB; flat in float vZ;
+vec3 at(vec2 uv,vec2 f){return vec3((f+clamp(uv,.006,.994))*.125,vG.z);}
+float ins(vec2 uv){return step(abs(uv.x-.5),.5)*step(abs(uv.y-.5),.5);}
+float dep(float d){return (d-.5)*2.*vW.w;}
+// Three nearest views, each re-projected through its own depth so needles line up instead of ghosting into a blob
+vec4 crown(out vec4 g,out vec3 n){
+ vec2 dx=dFdx(vAB.xy)*.125,dy=dFdy(vAB.xy)*.125;
+ vec4 na=textureGrad(uTN,at(vAB.xy,vF.xy),dx,dy),nb=textureGrad(uTN,at(vAB.zw,vF.zw),dx,dy),nc=textureGrad(uTN,at(vC,vG.xy),dx,dy);
+ vec2 ua=vAB.xy+vS.xy*dep(na.a),ub=vAB.zw+vS.zw*dep(nb.a),uc=vC+vS2*dep(nc.a);
+ vec4 a=textureGrad(uTC,at(ua,vF.xy),dx,dy),b=textureGrad(uTC,at(ub,vF.zw),dx,dy),c=textureGrad(uTC,at(uc,vG.xy),dx,dy);
+ a.a*=ins(ua)*vW.x;b.a*=ins(ub)*vW.y;c.a*=ins(uc)*vW.z;
+ float A=a.a+b.a+c.a;g=na*vW.x+nb*vW.y+nc*vW.z;n=vec3(na.xy*a.a+nb.xy*b.a+nc.xy*c.a,A);
+ return vec4((a.rgb*a.a+b.rgb*b.a+c.rgb*c.a)/max(A,1e-3),A);
+}
 `;
-const IMP_F = /* glsl */ `${COMMON}${IMP_S} uniform vec2 uNear; out vec4 o;
+const IMP_F = /* glsl */ `${COMMON}${IMP_S}${IMP_FN}${TREE_LIT} uniform vec2 uNear;
 void main(){
  float nz=ign(gl_FragCoord.xy);
- // LOD crossfade: impostor dissolves out as the detailed model fades in
+ // exact complement of the near model's dither: every pixel shows one LOD or the other, never a hole
  float fade=smoothstep(uNear.y*.72,uNear.y*1.28,vP.w);
- if(nz>=fade)discard;
- vec4 a=fr(vA,vF.xy),b=fr(vB,vF.zw),c=fr(vC,vG.xy);
- float A=a.a*vW.x+b.a*vW.y+c.a*vW.z;
- if(A<.3)discard;
- vec3 al=toLin((a.rgb*a.a*vW.x+b.rgb*b.a*vW.y+c.rgb*c.a*vW.z)/max(a.a*vW.x+b.a*vW.y+c.a*vW.z,1e-3));
- vec2 bu,bf;if(vW.x>vW.y&&vW.x>vW.z){bu=vA;bf=vF.xy;}else if(vW.y>vW.z){bu=vB;bf=vF.zw;}else{bu=vC;bf=vG.xy;}
- vec4 nd=texture(uTN,vec3((bf+clamp(bu,.01,.99))*.125,vTY));vec3 n=nd.xyz*2.-1.;
- n=normalize(vec3(vL.x*n.x+vL.y*n.z,n.y,-vL.y*n.x+vL.x*n.z));
- vec3 V=normalize(uCam-vP.xyz);
- // True 3D crown sphere normal relative to tree crown centre
- vec3 off = (vP.xyz - vCC); off.y *= 1.35;
- vec3 sph = normalize(off + normalize(V)*1.6 + vec3(0., 1.2, 0.));
- n = normalize(mix(normalize(n+vec3(1e-4)), sph, .55));
-  al*=mix(vec3(.52,.60,.44),vec3(.68,.72,.52),vI.x);
-  float fa = mix(.3, 1., smoothstep(.06,.85,vH)) * (.7+.3*A);
-  vec3 cnW=normalize(normalize(vP.xyz-vCC)+vec3(0.,.5,0.));
-  float cSun=sat(dot(cnW,uSunDir)*1.2+.28);
-  float sh = vP.w<450.?shadowAt(vP.xyz, vec3(0.,1.,0.), nz, 4):1.;
-  sh *= mix(.24, 1., cSun) * mix(.55, 1., smoothstep(.1,.85,vH));
- o=vec4(leaf(al,n,V,fa,sh,.5),1.);
+ if(nz<1.-fade||fract(nz+.37)>=vG.w)discard;
+ vec4 g;vec3 n;vec4 a=crown(g,n);
+ float nt=fract(nz*1.618+.21);
+ if(a.a<mix(.34+.22*nt,.2+.5*nt,smoothstep(140.,420.,vP.w)))discard;
+ vec3 al=toLin(a.rgb)*treeTint(vI.x);
+ // frame-space normal -> tree space -> world
+ vec2 xy=n.xy/max(n.z,1e-3)*2.-1.;vec3 d=hD((vF.xy*vW.x+vF.zw*vW.y+vG.xy*vW.z)/7.*2.-1.);vec3 ri=normalize(vec3(d.z,0.,-d.x)),ui=cross(d,ri);
+ vec3 N=ri*xy.x+ui*xy.y+d*sqrt(max(.02,1.-dot(xy,xy)));N=normalize(vec3(vI.z*N.x+vI.w*N.z,N.y,-vI.w*N.x+vI.z*N.z));
+ vec3 V=normalize(uCam-vP.xyz),P=vP.xyz+V*dep(g.a)*vI.y;
+ float hy=sat((P.y-vB.x)/vB.y),sh=vP.w<450.?shadowAt(P,N,nz,5):1.;
+ o=vec4(needles(al,N,V,g.b,sh,hy,vP.w),1.);
 }`;
-const IMP_SH = /* glsl */ `precision highp float;precision highp sampler2DArray;${IMP_S} void main(){vec4 a=fr(vA,vF.xy),b=fr(vB,vF.zw),c=fr(vC,vG.xy);if(a.a*vW.x+b.a*vW.y+c.a*vW.z<.3)discard;}`;
+// Shadow caster with real crown depth: branches shade the branches behind them
+const IMP_SH = /* glsl */ `precision highp float;precision highp sampler2DArray;${IMP_S}
+out vec4 o;
+void main(){vec4 g;vec3 n;vec4 a=crown(g,n);if(a.a<.38)discard;float z=clamp(gl_FragCoord.z+vZ*(dep(g.a)-.3),0.,1.);gl_FragDepth=z;o=vec4(z);}`;
 
 /* ------------------------------------------------------------- near trees */
 const TREE_V = /* glsl */ `${VS} precision highp float;
-uniform vec3 uCam;uniform float uTime,uR,uH;uniform vec4 uWind;
-in vec3 position; in vec4 normal; in vec2 uv; in vec4 aux; in vec4 iA,iB;
-out vec3 vP,vN,vC; out vec2 vU; out vec4 vX; flat out vec2 vT; out float vD; out float vAO;
+uniform vec3 uCam;uniform float uTime,uH,uCy;uniform vec4 uWind;
+in vec3 position; in vec4 normal; in vec2 uv; in vec4 aux; in vec4 iA,iB; ${TREE_FORM}
+out vec3 vP,vN; out vec2 vU; out vec4 vX; flat out float vT; flat out float vD;
 void main(){float c=cos(iB.x),s=sin(iB.x);vec3 p=position,n=normal.xyz;float fx=max(normal.w,0.),ph=(aux.z+iB.z)*6.2832,t=uTime;
+ vec3 F=form(iB.y,iB.z);p.xz=p.xz*F.x+F.yz*p.y;
  vec3 q=vec3(c*p.x+s*p.z,p.y,-s*p.x+c*p.z)*iA.w+iA.xyz;
  float g=.55+.45*sin(t*.8+dot(iA.xz,vec2(.05)));float hy=p.y/uH;
- q.xz+=uWind.xy*uWind.z*(hy*hy*(.12+.07*sin(t*1.1+iB.z*6.28+dot(iA.xz,vec2(.05))))+fx*g*(.12+.09*sin(t*2.3+ph)));
- q+=vec3(sin(t*5.1+ph*3.),sin(t*6.3+ph*5.)*1.3,cos(t*4.7+ph*2.))*.03*fx*uWind.z;
- vN=vec3(c*n.x+s*n.z,n.y,-s*n.x+c*n.z);vec3 k=normalize(vec3(p.x/uR,.48,p.z/uR));vC=vec3(c*k.x+s*k.z,k.y,-s*k.x+c*k.z);
- // Crown interior factor: leaves deep inside branches are darker than outer twigs
- float rad = length(p.xz) / max(uR*.62, .6);
- float inner = clamp(rad, 0., 1.);
- float innerAO = mix(.38, 1., inner) * mix(.55, 1., smoothstep(.15,.88,hy));
- vAO = clamp(mix(1., innerAO, fx*.85) * (.45 + .55*aux.x), .12, 1.);
- vP=q;vU=uv;vX=vec4(aux.xy,hy,iB.y);vT=iB.yz;vD=length(uCam-iA.xyz-vec3(0.,uH*.5*iA.w,0.));gl_Position=projectionMatrix*viewMatrix*vec4(q,1.);}`;
-const TREE_F = /* glsl */ `${COMMON}${TBN}
+ q.xz+=uWind.xy*uWind.z*(hy*hy*(.12+.07*sin(t*1.1+iB.z*6.28+dot(iA.xz,vec2(.05))))+fx*g*(.05+.05*sin(t*2.3+ph)));
+ q+=vec3(sin(t*4.1+ph*3.)*.6,sin(t*3.3+ph*5.)*1.3,cos(t*3.7+ph*2.)*.6)*.022*fx*uWind.z;
+ vN=vec3(c*n.x+s*n.z,n.y,-s*n.x+c*n.z);vP=q;vU=uv;vX=vec4(aux.xy,hy,aux.w);vT=iB.z;
+ vD=length(uCam-iA.xyz-vec3(0.,uCy*iA.w,0.));gl_Position=projectionMatrix*viewMatrix*vec4(q,1.);}`;
+const TREE_F = /* glsl */ `${COMMON}${TBN}${TREE_ALBEDO}${TREE_LIT}
 uniform sampler2D uCC,uCN; uniform sampler2DArray uOC,uON; uniform vec2 uNear;
-in vec3 vP,vN,vC; in vec2 vU; in vec4 vX; flat in vec2 vT; in float vD; in float vAO; out vec4 o;
+in vec3 vP,vN; in vec2 vU; in vec4 vX; flat in float vT; flat in float vD;
 void main(){float nz=ign(gl_FragCoord.xy);
- // LOD crossfade: detailed model dissolves out as the impostor fades in
- float fade=1.-smoothstep(uNear.y*.72,uNear.y*1.28,vD);
- if(vD>uNear.y*1.28||nz>=fade)discard;
- float L=floor(vX.y*255.+.5);vec3 V=normalize(uCam-vP),N=normalize(vN),al;float tr,ao=vAO;
- float fa=mix(.3,1.,smoothstep(.08,.88,vX.z));
+ float L=floor(vX.y*255.+.5);vec3 V=normalize(uCam-vP),N=normalize(vN),gn=normalize(cross(dFdx(vP),dFdy(vP)));
+ float fade=1.-smoothstep(uNear.y*.72,uNear.y*1.28,vD),hy=sat(vX.z);
  if(L>200.){
-  vec4 t=texture(uCC,vU);if(t.a<.27)discard;
-  float facing = dot(N,V)<0.?-1.:1.;
-  N*=facing;
+  vec4 t=texture(uCC,vU);float a=needleA(t.a,vU,gn,V);
+  if(nz>=fade||a<.32+.2*fract(nz*1.618+.21))discard;
   vec3 m=texture(uCN,vU).xyz*2.-1.;
-  vec3 nm=normalize(cotan(N,vP,vU)*vec3(m.xy*1.15,max(m.z,.4)));
-  if(dot(nm,V)<-.15) nm=normalize(nm+V*.7);
-  vec3 cn=normalize(normalize(vC)+vec3(0.,.35,0.));
-  N=normalize(mix(nm,cn,.34));
-   al=toLin(t.rgb)*mix(vec3(.52,.60,.44),vec3(.68,.72,.52),vT.x);
-   tr=.8;
-   float sh=shadowAt(vP,N,nz,6);
-   vec3 cnV=normalize(vC);
-   float crownSun=sat(dot(cnV,uSunDir)*1.15+.32);
-   sh*=mix(.25,1.,crownSun);
-  o=vec4(leaf(al,N,V,ao*fa,sh,tr),1.);
+  // needles roughen the soft crown normal; the volume shading itself is baked into vN
+  vec3 nm=normalize(cotan(N,vP,vU)*vec3(m.xy*.9,max(m.z,.35)));
+  N=normalize(mix(N,nm,.75));N=normalize(N-V*min(0.,dot(N,V)));
+  // needle micro-detail: visible only within a couple of metres, faded out before it can alias
+  float fw=length(fwidth(vU))*1400.,mk=1.-smoothstep(.45,.9,fw);
+  float mn=nHash(floor(vU*1400.))-.5, mv=nHash(floor(vU*1400.)+17.3)-.5;
+  N=normalize(N+vec3(mn,mv,mn*.5)*.42*mk);
+  vec3 nc=needleC(t.rgb,vX.w)*treeTint(vT)*(1.+mn*.22*mk);
+  // young needles are paler at the tips, old ones darker and bluer
+  nc*=mix(vec3(1.08,1.04,.9),vec3(.88,.92,.98),vX.w);
+  float sh=shadowAt(vP,N,nz,8);
+  o=vec4(needles(nc,N,V,vX.x,sh,hy,0.),1.);
  } else {
-  al=toLin(texture(uOC,vec3(vU,L)).rgb);
+  if(nz>=fade)discard;
+  vec3 al=barkC(texture(uOC,vec3(vU,L)).rgb,vX.w,hy);
   vec3 m=texture(uON,vec3(vU,L)).xyz*2.-1.;
   N=normalize(cotan(N,vP,vU)*(vec3(m.xy*1.85, max(m.z,.45))));
-  float bk=1.-smoothstep(.0,.2,vX.z);
-  float mossB=bk*smoothstep(.3,.75,texture(uNoise,vP.xz*.7).r);
-   al=mix(al,vec3(.035,.048,.016),mossB*.65);
-   al*=mix(vec3(.47,.41,.34),vec3(.61,.55,.47),vX.z);
-  ao = clamp(vX.x*mix(.65,1.,smoothstep(.0,.35,vX.z)),.1,1.);
+  float moss=(1.-smoothstep(.0,.16,hy))*smoothstep(.35,.75,texture(uNoise,vP.xz*.7+vP.y*.13).r);
+  al=mix(al,vec3(.035,.048,.016),moss*.6);
   float sh=shadowAt(vP,N,nz,8);
-  o=vec4(shade(al,N,V,.88,ao,sh,irr(N)),1.);
+  o=vec4(shade(al,N,V,.88,vX.x,sh,irr(N))+al*(uSkyAmb*.8+uBounce*.6)*(.3+.7*vX.x),1.);
  }
 }`;
 
@@ -345,7 +431,7 @@ void main(){float d=length(uCam-iA.xyz);float k=smoothstep(uCut,uCut*.82,d);vec3
 #endif
  vP=q;vN=rq(iB,normal.xyz);vU=uv;vX=vec4(aux.xy,fract(iA.x*.37+iA.z*.71),position.y);vGr=position.y;gl_Position=projectionMatrix*viewMatrix*vec4(q,1.);}`;
 const OBJ_F = /* glsl */ `${COMMON}${TBN}
-uniform sampler2DArray uOC,uON,uMC,uMN; uniform sampler2D uFC; in vec3 vP,vN; in vec2 vU; in vec4 vX; in float vGr; out vec4 o;
+uniform sampler2DArray uOC,uON,uMC,uMN; uniform sampler2D uFC; in vec3 vP,vN; in vec2 vU; in vec4 vX; in float vGr;
 void main(){float nz=ign(gl_FragCoord.xy);vec3 V=normalize(uCam-vP),N=normalize(vN);
 #ifdef FERN
  vec4 t=texture(uFC,vU);if(t.a<.3)discard;if(dot(N,V)<0.)N=-N;N=normalize(N*.5+vec3(0.,.7,0.));vec3 a=toLin(t.rgb)*mix(vec3(.5,.62,.42),vec3(.72,.76,.48),vX.z)*mix(.6,1.,smoothstep(0.,.25,vX.w));
@@ -372,7 +458,8 @@ void main(){float nz=ign(gl_FragCoord.xy);vec3 V=normalize(uCam-vP),N=normalize(
 }`;
 
 /* ------------------------------------------------------------------ grass */
-const GRASS_V = /* glsl */ `${COMMON}${VS}
+const GRASS_V = /* glsl */ `#define VERT 1
+${COMMON}${VS}
 uniform float uGR; uniform vec4 uPU[7]; uniform vec2 uPS[7]; uniform vec4 uProp;
 in vec3 position; in vec3 aD; in vec4 iA,iB; out vec2 vU; out vec3 vP; out vec4 vC; out vec3 vT; out vec2 vCard;
 void main(){
@@ -397,7 +484,7 @@ void main(){
  gl_Position=k<=0.01?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(p,1.);
 }`;
 const GRASS_F = /* glsl */ `${COMMON}
-uniform sampler2D uPC; uniform sampler2DArray uMC; in vec2 vU; in vec3 vP; in vec4 vC; in vec3 vT; in vec2 vCard; out vec4 o;
+uniform sampler2D uPC; uniform sampler2DArray uMC; in vec2 vU; in vec3 vP; in vec4 vC; in vec3 vT; in vec2 vCard;
 void main(){
  vec4 t=texture(uPC,vU);
  float dx=abs(vCard.x*2.-1.);
@@ -436,7 +523,7 @@ void main(){vec3 p=position,n=normal.xyz;
  vP=w;vO=p;vG=normal.xyz;vX=aux;
  gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}`;
 const STR_F = /* glsl */ `${COMMON}${TBN} uniform sampler2DArray uMC,uMN,uOC,uON; ${ROAD}
-in vec3 vP,vN,vO,vG; in vec4 vX; out vec4 o;
+in vec3 vP,vN,vO,vG; in vec4 vX;
 void main(){
  float nz=ign(gl_FragCoord.xy),L=floor(vX.y*255.+.5);
  vec3 V=uCam-vP;float dist=length(V);V/=dist;vec3 N=normalize(vN);
@@ -657,15 +744,15 @@ void main(){
 
 /* -------------------------------------------------------------------- sky */
 const SKY_V = /* glsl */ `precision highp float; in vec3 position; out vec2 vS; void main(){vS=position.xy;gl_Position=vec4(position.xy,.9999999,1.);}`;
-const SKY_F = /* glsl */ `${COMMON} uniform vec3 uRx,uUy,uFw; uniform vec4 uDisc; in vec2 vS; out vec4 o;
+const SKY_F = /* glsl */ `${COMMON} uniform vec3 uRx,uUy,uFw; uniform vec4 uDisc; in vec2 vS;
 void main(){vec3 d=normalize(uFw+uRx*vS.x+uUy*vS.y);vec3 c=skyTex(d,0.);
  float mu=dot(d,uSunDir);float a=acos(clamp(mu,-1.,1.));c+=uDisc.rgb*(smoothstep(.02,.004,a)*uDisc.a*.35+pow(max(mu,0.),380.)*uDisc.a*.05);
- o=vec4(c,1.);}`;
+ gbuf(vec3(0.,1.,0.),1.,0.,0.);o=vec4(c,1.);}`;
 
 /* ------------------------------------------------------------------ wires */
 const WIRE_V = /* glsl */ `${VS} precision highp float; uniform vec3 uCam;uniform float uTime;uniform vec4 uWind; in vec3 position,aT; in vec2 aS; out vec3 vP,vN; out float vK;
 void main(){vec3 p=(modelMatrix*vec4(position,1.)).xyz;p.xz+=uWind.xy*sin(uTime*.9+aS.y)*.12*uWind.z*sin(aS.y*3.1416);vec3 v=uCam-p;float d=length(v);v/=d;vec3 s=normalize(cross(aT,v));float w=max(.017,d*.00085);vK=.017/w;p+=s*aS.x*w;vP=p;vN=normalize(v+s*aS.x);gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}`;
-const WIRE_F = /* glsl */ `${COMMON} in vec3 vP,vN; in float vK; out vec4 o; void main(){if(ign(gl_FragCoord.xy)>vK*1.6)discard;o=vec4(shade(vec3(.035),normalize(vN),normalize(uCam-vP),.38,.8,1.,irr(vec3(0.,.4,0.))),1.);}`;
+const WIRE_F = /* glsl */ `${COMMON} in vec3 vP,vN; in float vK; void main(){if(ign(gl_FragCoord.xy)>vK*1.6)discard;o=vec4(shade(vec3(.035),normalize(vN),normalize(uCam-vP),.38,.8,1.,irr(vec3(0.,.4,0.))),1.);}`;
 
 /* ------------------------------------------------------------- depth only */
 const DEP_V = /* glsl */ `${VS} in vec3 position;
@@ -679,18 +766,18 @@ void main(){
  vec4 w=modelMatrix*vec4(position,1.);
 #endif
  gl_Position=projectionMatrix*viewMatrix*w;}`;
-const DEP_F = /* glsl */ `precision highp float; void main(){}`;
+const DEP_F = /* glsl */ `precision highp float; out vec4 o; void main(){o=vec4(gl_FragCoord.z);}`;
 
 export type Uniforms = Record<string, THREE.IUniform>;
 export function makeMaterials(U: Uniforms) {
   const mk = (v: string, f: string, u: Uniforms = {}, o: Partial<THREE.ShaderMaterialParameters> = {}) =>
-    new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: v, fragmentShader: f, uniforms: { ...U, ...u }, ...o });
-  const dep = { colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 } as const;
+    new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: v, fragmentShader: f, uniforms: { ...U, ...u }, ...o, defines: { GBUF: 1, ...(o.defines || {}) } });
+  const dep = { side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 } as const;
   return {
     terrain: mk(TERRAIN_V, TERRAIN_F),
     imp: mk(IMP_V(false), IMP_F, {}, { side: THREE.DoubleSide }),
-    impSh: mk(IMP_V(true), IMP_SH, {}, { side: THREE.DoubleSide, colorWrite: false }),
-    tree: (R: number, H: number) => mk(TREE_V, TREE_F, { uR: { value: R }, uH: { value: H } }, { side: THREE.DoubleSide }),
+    impSh: mk(IMP_V(true), IMP_SH, {}, { side: THREE.DoubleSide }),
+    tree: (H: number, cy: number) => mk(TREE_V, TREE_F, { uH: { value: H }, uCy: { value: cy } }, { side: THREE.DoubleSide }),
     obj: (cut: number) => mk(OBJ_V, OBJ_F, { uCut: { value: cut } }),
     fern: (cut: number) => mk(OBJ_V, OBJ_F, { uCut: { value: cut } }, { side: THREE.DoubleSide, defines: { FERN: 1 } }),
     grass: mk(GRASS_V, GRASS_F, {}, { side: THREE.DoubleSide }),
